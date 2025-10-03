@@ -373,6 +373,12 @@ class TestHandleFetchDataAction(unittest.TestCase):
             self.assertTrue(any(d['BusinessName'] == 'New Cafe' for d in appended_data))
             # Check that 'first_seen' was added by process_and_update_master_data
             self.assertTrue(any('first_seen' in d for d in appended_data))
+            allowed_keys = {
+                'FHRSID', 'BusinessName', 'AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
+                'LocalAuthorityName', 'RatingValue', 'NewRatingPending', 'first_seen', 'manual_review', 'gemini_insights'
+            }
+            for record in appended_data:
+                self.assertTrue(set(record.keys()).issubset(allowed_keys))
 
 
             mock_st_global.success.assert_any_call("Total establishments fetched from all API calls: 1")
@@ -421,6 +427,11 @@ class TestHandleFetchDataAction(unittest.TestCase):
             self.assertEqual(len(appended_data_list), 1) # Only the new "First Cafe"
             self.assertEqual(appended_data_list[0]['BusinessName'], 'First Cafe')
             self.assertTrue('first_seen' in appended_data_list[0]) # Check for 'first_seen'
+            allowed_keys = {
+                'FHRSID', 'BusinessName', 'AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
+                'LocalAuthorityName', 'RatingValue', 'NewRatingPending', 'first_seen', 'manual_review', 'gemini_insights'
+            }
+            self.assertTrue(set(appended_data_list[0].keys()).issubset(allowed_keys))
 
             # Check bq_full_path_str arguments passed to _append_new_data_to_bigquery (now positional)
             self.assertEqual(args[1], "out_proj") # project_id is args[1]

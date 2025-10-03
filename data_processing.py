@@ -3,6 +3,19 @@ import streamlit as st
 from datetime import datetime
 from typing import List, Dict, Any, Callable, Tuple, Optional
 
+# Fields that should be persisted from the API payload.
+ALLOWED_API_FIELDS = {
+    "FHRSID",
+    "BusinessName",
+    "AddressLine1",
+    "AddressLine2",
+    "AddressLine3",
+    "PostCode",
+    "LocalAuthorityName",
+    "RatingValue",
+    "NewRatingPending",
+}
+
 def load_json_from_local_file_path(uri: str) -> Optional[Dict[str, Any]]:
     """
     Loads a JSON file from a local file path.
@@ -88,7 +101,12 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
          st.info("API response contained no establishments in 'EstablishmentDetail'.")
 
     # Ensure FHRSIDs in existing_fhrsid_set are strings
-    existing_fhrsid_set = {str(est['FHRSID']) for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
+    existing_fhrsid_set = set()
+    for est in master_data:
+        if isinstance(est, dict):
+            existing_val = est.get('FHRSID') or est.get('fhrsid')
+            if existing_val is not None:
+                existing_fhrsid_set.add(str(existing_val))
     today_date = datetime.now().strftime("%Y-%m-%d")
     newly_added_restaurants: List[Dict[str, Any]] = []
 
@@ -101,13 +119,27 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
             # Ensure FHRSID is treated as a string
             fhrsid_str = str(api_establishment['FHRSID'])
 
-            # FHRSID is now a string, ensure it's stored as such
-            api_establishment['FHRSID'] = fhrsid_str
-
             if fhrsid_str not in existing_fhrsid_set:
-                api_establishment['first_seen'] = today_date
-                api_establishment['manual_review'] = "not reviewed"
-                newly_added_restaurants.append(api_establishment)
+                filtered_establishment = {
+                    field: api_establishment.get(field)
+                    for field in ALLOWED_API_FIELDS
+                    if field in api_establishment
+                }
+
+                for field in ALLOWED_API_FIELDS:
+                    filtered_establishment.setdefault(field, None)
+
+                # FHRSID is stored as a string
+                filtered_establishment['FHRSID'] = fhrsid_str
+                filtered_establishment['first_seen'] = today_date
+                filtered_establishment['manual_review'] = "not reviewed"
+                # Ensure gemini_insights is present even if not provided by the API
+                filtered_establishment.setdefault('gemini_insights', None)
+                # Preserve NewRatingPending even if missing to keep schema consistent
+                if 'NewRatingPending' not in filtered_establishment:
+                    filtered_establishment['NewRatingPending'] = None
+
+                newly_added_restaurants.append(filtered_establishment)
                 # Note: We do not add to existing_fhrsid_set here as master_data is not modified by this function.
                 # If multiple identical new FHRSIDs are in api_data, they will all be added. This is consistent with previous behavior of adding all to master.
     

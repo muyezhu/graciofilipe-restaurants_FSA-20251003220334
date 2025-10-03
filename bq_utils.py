@@ -363,12 +363,8 @@ def append_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table
                 print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' dtype after pd.to_numeric: {df_subset[fhrsid_col_name].dtype}")
 
             elif fhrsid_bq_type == 'STRING':
-                # Convert to string if not already an object type (which pandas often uses for strings).
-                if current_type != 'object' and not pd.api.types.is_string_dtype(df_subset[fhrsid_col_name]):
-                    print(f"FHRSID_DEBUG: Converting column '{fhrsid_col_name}' to string for BQ type {fhrsid_bq_type}.")
-                    df_subset[fhrsid_col_name] = df_subset[fhrsid_col_name].astype(str)
-                else:
-                    print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' is already dtype {current_type}. Assuming string compatible for BQ STRING.")
+                print(f"FHRSID_DEBUG: Coercing column '{fhrsid_col_name}' to string for BQ type {fhrsid_bq_type}.")
+                df_subset[fhrsid_col_name] = df_subset[fhrsid_col_name].astype(str)
             else:
                 print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' is type {fhrsid_bq_type} in BQ schema. No explicit fhrsid-specific conversion applied here.")
         else:
