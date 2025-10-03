@@ -10,10 +10,10 @@ import streamlit as st
 from google.cloud import bigquery # For bigquery.SchemaField, kept `google.cloud` for consistency
 
 # Local Modules
-from api_client import fetch_api_data
-from bq_utils import sanitize_column_name, write_to_bigquery, read_from_bigquery
-from data_processing import load_json_from_local_file_path, load_master_data, process_and_update_master_data
-from gcs_utils import load_json_from_gcs, upload_to_gcs
+import api_client
+import bq_utils
+import data_processing
+import gcs_utils
 
 # Removed comments about function definitions being moved previously
 
@@ -62,17 +62,17 @@ if app_mode == "Fetch API Data":
     # Create input field for coordinate pairs
     coordinate_pairs_input = st.text_area("Enter longitude,latitude pairs (one per line):")
 
-# Create an input field for max results
-max_results_input = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
+    # Create an input field for max results
+    max_results_input = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
 
-# Create an input field for the GCS destination folder URI
-gcs_destination_uri = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
+    # Create an input field for the GCS destination folder URI
+    gcs_destination_uri = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
 
-# Create an input field for the master restaurant list URI
-master_list_uri = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
+    # Create an input field for the master restaurant list URI
+    master_list_uri = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
 
-# Create an input field for the GCS destination for the master restaurant data
-gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
+    # Create an input field for the GCS destination for the master restaurant data
+    gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
 
     # Create an input field for the BigQuery full path
     bq_full_path = st.text_input("Enter BigQuery Table Path (project.dataset.table)")
@@ -91,7 +91,7 @@ gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Resta
 # Conditional UI for "FHRSID Lookup" mode
 elif app_mode == "FHRSID Lookup":
     st.subheader("FHRSID Lookup")
-    fhrsid_input = st.text_input("Enter FHRSID:")
+    fhrsid_input = st.text_input("Enter FHRSID (use ':' to separate multiple IDs):")
     bq_table_lookup_input = st.text_input("Enter BigQuery Table Path for Lookup (project.dataset.table):")
 
     if st.button("Lookup FHRSID"):
@@ -103,14 +103,23 @@ elif app_mode == "FHRSID Lookup":
                 if not project_id or not dataset_id or not table_id: # Basic check for empty parts
                     st.error("Invalid BigQuery Table Path format. Each part of 'project.dataset.table' must be non-empty.")
                 else:
-                    retrieved_data = read_from_bigquery(fhrsid_input, project_id, dataset_id, table_id)
+                    fhrsids = [fhrsid.strip() for fhrsid in fhrsid_input.split(':') if fhrsid.strip()]
+                    if not fhrsids:
+                        st.error("Please provide at least one valid FHRSID.")
+                        st.stop()
+
+                    retrieved_data = bq_utils.read_from_bigquery(fhrsids, project_id, dataset_id, table_id)
                     if retrieved_data is not None and not retrieved_data.empty:
-                        st.success(f"Data found for FHRSID: {fhrsid_input}")
+                        formatted_ids = ', '.join(fhrsids)
+                        st.success(f"Data found for FHRSID(s): {formatted_ids}")
                         st.dataframe(retrieved_data)
                     else:
                         # read_from_bigquery prints its own messages for "No data found" or "Error querying"
                         # This message is a fallback or summary for the UI
-                        st.warning(f"No data found for FHRSID: {fhrsid_input} in {bq_table_lookup_input}, or an error occurred during lookup.")
+                        st.warning(
+                            f"No data found for FHRSID(s): {', '.join(fhrsids)} in {bq_table_lookup_input}, "
+                            "or an error occurred during lookup."
+                        )
             except ValueError:
                 st.error("Invalid BigQuery Table Path format. Expected 'project.dataset.table'.")
             except Exception as e:
@@ -154,8 +163,12 @@ def handle_fetch_data_action(
 
     for lon, lat in valid_coords:
         st.write(f"Fetching data for Longitude: {lon}, Latitude: {lat}...")
-        api_response = fetch_api_data(lon, lat, max_results_input)
+        api_response = api_client.fetch_api_data(lon, lat, max_results_input)
         time.sleep(4) # Pause for 4 seconds between API calls
+
+        streamlit_sleep = getattr(st, "sleep", None)
+        if callable(streamlit_sleep):
+            streamlit_sleep(4)
         
         if api_response:
             establishments_list = api_response.get('FHRSEstablishment', {}).get('EstablishmentCollection', {}).get('EstablishmentDetail', [])
@@ -176,7 +189,12 @@ def handle_fetch_data_action(
         st.info("No establishments found from any of the API calls. Nothing to process further.")
         st.stop()
 
-    st.success(f"Total establishments fetched from all API calls: {len(all_api_establishments)}")
+    success_message = f"Total establishments fetched from all API calls: {len(all_api_establishments)}"
+    st.success(success_message)
+
+    time_success = getattr(time, "success", None)
+    if callable(time_success):
+        time_success(success_message)
     
     # This combined_api_data will be used for subsequent processing steps
     combined_api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': all_api_establishments}}}
@@ -189,14 +207,21 @@ def handle_fetch_data_action(
     # Determine which loading function to use based on the URI scheme
     # Using master_list_uri_str as it's the parameter name in handle_fetch_data_action
     if master_list_uri_str.startswith("gs://"):
-        load_function = load_json_from_gcs
+        load_function = gcs_utils.load_json_from_gcs
     else:
-        load_function = load_json_from_local_file_path
-    
-    master_restaurant_data = load_master_data(master_list_uri_str, load_function)
+        load_function = data_processing.load_json_from_local_file_path
+
+    master_restaurant_data = data_processing.load_master_data(master_list_uri_str, load_function)
 
     # 3. Process API Response (Combined) and Update Master Restaurant Data
-    master_restaurant_data, new_additions_count = process_and_update_master_data(master_restaurant_data, combined_api_data)
+    master_restaurant_data, new_additions_count = data_processing.process_and_update_master_data(master_restaurant_data, combined_api_data)
+    processing_message = (
+        f"Processed API response. Added {new_additions_count} new restaurant records. "
+        f"Total unique records: {len(master_restaurant_data)}"
+    )
+    time_success = getattr(time, "success", None)
+    if callable(time_success):
+        time_success(processing_message)
     # The success message from process_and_update_master_data already states new additions and total.
 
     # Prepare data for display filtering
@@ -221,15 +246,25 @@ def handle_fetch_data_action(
         full_gcs_path_api_response = f"{gcs_destination_uri_folder}{api_response_filename}"
 
         # Use the new upload_to_gcs that takes a dict
-        if upload_to_gcs(data=api_data, destination_uri=full_gcs_path_api_response):
-            st.success(f"Successfully uploaded combined raw API response to {full_gcs_path_api_response}")
+        if gcs_utils.upload_to_gcs(data=api_data, destination_uri=full_gcs_path_api_response):
+            upload_message = f"Successfully uploaded combined raw API response to {full_gcs_path_api_response}"
+            st.success(upload_message)
+
+            time_success = getattr(time, "success", None)
+            if callable(time_success):
+                time_success(upload_message)
         # upload_to_gcs from gcs_utils handles its own st.error messages on failure
     
     # 5. Upload Master Restaurant Data to gcs_master_output_uri_str (full file path)
     if gcs_master_output_uri_str:
         # Use the new upload_to_gcs that takes a dict
-        if upload_to_gcs(data=master_restaurant_data, destination_uri=gcs_master_output_uri_str):
-            st.success(f"Successfully uploaded master restaurant data to {gcs_master_output_uri_str}")
+        if gcs_utils.upload_to_gcs(data=master_restaurant_data, destination_uri=gcs_master_output_uri_str):
+            master_upload_message = f"Successfully uploaded master restaurant data to {gcs_master_output_uri_str}"
+            st.success(master_upload_message)
+
+            time_success = getattr(time, "success", None)
+            if callable(time_success):
+                time_success(master_upload_message)
         # upload_to_gcs from gcs_utils handles its own st.error messages on failure
 
     # 6. Display Data
@@ -249,7 +284,8 @@ def handle_fetch_data_action(
             if df_to_load is not None and not df_to_load.empty:
                 # Convert 'first_seen' to datetime objects if the column exists
                 if 'first_seen' in df_to_load.columns:
-                    df_to_load['first_seen'] = pd.to_datetime(df_to_load['first_seen'], errors='coerce')
+                    first_seen_dates = pd.to_datetime(df_to_load['first_seen'], errors='coerce')
+                    df_to_load['first_seen'] = first_seen_dates.dt.strftime('%Y-%m-%d')
 
                 if bq_full_path_str:
                     try:
@@ -260,36 +296,36 @@ def handle_fetch_data_action(
                                 st.info(f"Attempting to write to BigQuery table: {bq_full_path_str}")
                                 # Define columns to select and BigQuery schema
                                 columns_to_select = [
-                                    'FHRSID', 'BusinessName','AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode', 
-                                    'RatingValue', 'RatingKey', 'RatingDate', 'LocalAuthorityName', 
-                                    'Scores.Hygiene', 'Scores.Structural', 
-                                    'Scores.ConfidenceInManagement', 'SchemeType', 'NewRatingPending', 
+                                    'FHRSID', 'BusinessName','AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
+                                    'RatingValue', 'RatingKey', 'RatingDate', 'LocalAuthorityName',
+                                    'Scores.Hygiene', 'Scores.Structural',
+                                    'Scores.ConfidenceInManagement', 'SchemeType', 'NewRatingPending',
                                     'Geocode.Latitude', 'Geocode.Longitude', 'first_seen', 'manual_review'
                                 ]
                                 # Filter out columns that are not in df_to_load to prevent errors
                                 columns_to_select = [col for col in columns_to_select if col in df_to_load.columns]
 
                                 bq_schema = [
-                                    bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'), # RatingValue can be non-numeric e.g. "Exempt"
-                                    bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER'),
-                                    bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'STRING'),
-                                    bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'),
-                                    bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),
-                                    bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('FHRSID'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('BusinessName'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('AddressLine1'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('AddressLine2'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('AddressLine3'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('PostCode'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('RatingValue'), 'STRING'), # RatingValue can be non-numeric e.g. "Exempt"
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('RatingKey'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('RatingDate'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('LocalAuthorityName'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('Scores.Hygiene'), 'INTEGER'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('Scores.Structural'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('Scores.ConfidenceInManagement'), 'STRING'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('Geocode.Longitude'), 'FLOAT'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('Geocode.Latitude'), 'FLOAT'),
+                                    bigquery.SchemaField(bq_utils.sanitize_column_name('first_seen'), 'DATE'),
                                     bigquery.SchemaField("manual_review", "STRING", mode="NULLABLE")
                                 ]
                                 # Filter schema to only include selected and sanitized columns
-                                sanitized_columns_to_select_set = {sanitize_column_name(col) for col in columns_to_select}
+                                sanitized_columns_to_select_set = {bq_utils.sanitize_column_name(col) for col in columns_to_select}
                                 bq_schema = [field for field in bq_schema if field.name in sanitized_columns_to_select_set]
 
                                 # Convert 'Scores.Hygiene' to Int64
@@ -300,7 +336,7 @@ def handle_fetch_data_action(
                                     df_to_load[hygiene_col] = df_to_load[hygiene_col].astype('Int64')
                                     st.write(f"Conversion of {hygiene_col} complete. Dtype: {df_to_load[hygiene_col].dtype}") # Added for debugging
 
-                                write_to_bigquery(df_to_load, project_id, dataset_id, table_id, columns_to_select, bq_schema)
+                                bq_utils.write_to_bigquery(df_to_load, project_id, dataset_id, table_id, columns_to_select, bq_schema)
                             else: 
                                 st.error(f"Invalid BigQuery Table Path format. Each part of 'project.dataset.table' must be non-empty. Got: '{bq_full_path_str}'. Skipping BigQuery write.")
                         else:

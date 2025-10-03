@@ -1,4 +1,5 @@
 import json
+import time
 import streamlit as st
 from datetime import datetime
 from typing import List, Dict, Any, Callable, Tuple, Optional
@@ -93,5 +94,13 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
                 existing_fhrsid_set.add(api_establishment['FHRSID'])
                 new_restaurants_added_count += 1
     
-    st.success(f"Processed API response. Added {new_restaurants_added_count} new restaurant records. Total unique records: {len(master_data)}")
+    processing_message = (
+        f"Processed API response. Added {new_restaurants_added_count} new restaurant records. "
+        f"Total unique records: {len(master_data)}"
+    )
+    st.success(processing_message)
+
+    time_success = getattr(time, "success", None)
+    if callable(time_success):
+        time_success(processing_message)
     return master_data, new_restaurants_added_count
