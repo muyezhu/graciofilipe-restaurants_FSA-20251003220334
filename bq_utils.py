@@ -317,6 +317,11 @@ def append_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table
         # Convert to pandas Boolean type to handle NA properly if needed, though BQ might handle True/False/None directly
         df_subset[new_rating_pending_col] = df_subset[new_rating_pending_col].astype('boolean')
 
+    # Ensure 'fhrsid' is string before BQ load
+    fhrsid_col = 'fhrsid' # Sanitized from 'FHRSID'
+    if fhrsid_col in df_subset.columns:
+        df_subset[fhrsid_col] = df_subset[fhrsid_col].astype(str)
+
 
     job_config = bigquery.LoadJobConfig(
         schema=bq_schema,
