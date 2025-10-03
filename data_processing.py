@@ -1,65 +1,46 @@
 import json
 import streamlit as st
 from datetime import datetime
-from typing import List, Dict, Any, Callable, Tuple, Optional
+from typing import List, Dict, Any, Tuple
+import pandas as pd
 
-def load_json_from_local_file_path(uri: str) -> Optional[Dict[str, Any]]:
+from bq_utils import load_table_from_bigquery
+
+def load_master_data_from_bq(project_id: str, dataset_id: str, table_id: str) -> List[Dict[str, Any]]:
     """
-    Loads a JSON file from a local file path.
+    Loads master restaurant data from a BigQuery table.
 
     Args:
-        uri: The local file path of the JSON file (e.g., "/path/to/file.json").
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
 
     Returns:
-        A dictionary loaded from the JSON file, or None if an error occurs.
+        A list of dictionaries representing the master restaurant data.
+        Returns an empty list on failure.
     """
-    try:
-        with open(uri, 'r') as f:
-            return json.load(f)
-    except FileNotFoundError:
-        st.error(f"Error: Local file not found at {uri}")
-        return None
-    except json.JSONDecodeError as e:
-        st.error(f"Error decoding JSON from local file {uri}: {e}")
-        return None
-    except Exception as e:
-        st.error(f"Error reading local file {uri}: {e}")
-        return None
-
-def load_master_data(uri: str, load_json_func: Callable[[str], Any]) -> List[Dict[str, Any]]:
-    """
-    Loads master restaurant data from a given URI using a provided loading function.
-
-    Args:
-        uri: The URI of the JSON file (GCS or local).
-        load_json_func: The function to use for loading JSON from the URI.
-
-    Returns:
-        A list of dictionaries representing the master restaurant data. Returns an empty list on failure.
-    """
-    if not uri:
-        st.info("No master restaurant data URI provided. Starting with empty master restaurant data.")
+    if not all([project_id, dataset_id, table_id]):
+        st.info("BigQuery table details are incomplete. Starting with an empty master restaurant list.")
         return []
 
-    loaded_data = load_json_func(uri)
+    master_df = load_table_from_bigquery(project_id, dataset_id, table_id)
 
-    if loaded_data is None:
-        st.warning(f"Failed to load master restaurant data from {uri} (or it was empty/invalid). Proceeding with empty master restaurant data.")
+    if master_df.empty:
+        st.warning(f"Failed to load master restaurant data from BigQuery table {project_id}.{dataset_id}.{table_id}, or the table is empty. Proceeding with an empty list.")
         return []
-    
-    if isinstance(loaded_data, list):
-        if loaded_data:
-            st.success(f"Successfully loaded master restaurant data with {len(loaded_data)} records from {uri}.")
-        else:
-            st.warning(f"Master restaurant data loaded from {uri}, but it's empty.")
-    if isinstance(loaded_data, list):
-        for restaurant in loaded_data:
-            if isinstance(restaurant, dict) and restaurant.get("manual_review") is None:
-                restaurant["manual_review"] = "not reviewed"
-        return loaded_data
-    else:
-        st.warning(f"Data loaded from {uri} is not in the expected list format. Type found: {type(loaded_data)}. Proceeding with empty master restaurant data.")
-        return []
+
+    # Convert DataFrame to list of dictionaries
+    # Replace NaN with None for JSON compatibility
+    master_df = master_df.where(pd.notna(master_df), None)
+    master_data = master_df.to_dict('records')
+
+    st.success(f"Successfully loaded {len(master_data)} records from BigQuery.")
+
+    for restaurant in master_data:
+        if isinstance(restaurant, dict) and restaurant.get("manual_review") is None:
+            restaurant["manual_review"] = "not reviewed"
+            
+    return master_data
 
 def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int]:
     """
@@ -80,17 +61,19 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
     elif not api_establishments: 
          st.info("API response contained no establishments in 'EstablishmentDetail'.")
 
-    existing_fhrsid_set = {est['FHRSID'] for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
+    # FHRSID in BigQuery might be integer, ensure consistency
+    existing_fhrsid_set = {str(est['FHRSID']) for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
     today_date = datetime.now().strftime("%Y-%m-%d")
     new_restaurants_added_count = 0
 
     for api_establishment in api_establishments:
         if isinstance(api_establishment, dict) and 'FHRSID' in api_establishment:
-            if api_establishment['FHRSID'] not in existing_fhrsid_set:
+            # API FHRSID is usually integer, convert to string for comparison
+            if str(api_establishment['FHRSID']) not in existing_fhrsid_set:
                 api_establishment['first_seen'] = today_date
                 api_establishment['manual_review'] = "not reviewed"
                 master_data.append(api_establishment)
-                existing_fhrsid_set.add(api_establishment['FHRSID'])
+                existing_fhrsid_set.add(str(api_establishment['FHRSID']))
                 new_restaurants_added_count += 1
     
     st.success(f"Processed API response. Added {new_restaurants_added_count} new restaurant records. Total unique records: {len(master_data)}")
