@@ -504,9 +504,7 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         data = {
             'fhrsid': ["1", "2"], # fhrsid is string
             'businessname': ['Restaurant A', 'Restaurant B'],
-            'newratingpending': ['false', 'true'],
-            'geocode_latitude': ['51.0', '52.0'],
-            'geocode_longitude': ['-0.1', '-0.2']
+            'newratingpending': ['false', 'true']
         }
         df = pd.DataFrame(data)
         df['fhrsid'] = df['fhrsid'].astype(str) # Ensure string type
@@ -519,9 +517,7 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         schema = [
             bigquery.SchemaField(sanitize_column_name('fhrsid'), 'STRING'), # fhrsid is STRING
             bigquery.SchemaField(sanitize_column_name('businessname'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('newratingpending'), 'BOOLEAN'),
-            bigquery.SchemaField(sanitize_column_name('geocode_latitude'), 'FLOAT'),
-            bigquery.SchemaField(sanitize_column_name('geocode_longitude'), 'FLOAT'),
+            bigquery.SchemaField(sanitize_column_name('newratingpending'), 'BOOLEAN')
         ]
 
         project_id = "test-project"
@@ -548,8 +544,6 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         # Assert fhrsid is string type in the DataFrame passed to BQ
         self.assertTrue(pd.api.types.is_string_dtype(called_df[sanitize_column_name('fhrsid')]))
         self.assertTrue(pd.api.types.is_bool_dtype(called_df[sanitize_column_name('newratingpending')]))
-        self.assertTrue(pd.api.types.is_numeric_dtype(called_df[sanitize_column_name('geocode_latitude')]))
-        self.assertTrue(pd.api.types.is_numeric_dtype(called_df[sanitize_column_name('geocode_longitude')]))
         mock_st.success.assert_called_once()
 
     @patch('bq_utils.st')

@@ -71,13 +71,16 @@ def load_master_data(project_id: str, dataset_id: str, table_id: str, load_bq_fu
 def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     Processes API data and identifies new establishments not present in the master data.
+    Only keeps the specified fields: fhrsid, businessname, addressline1, addressline2,
+    addressline3, postcode, localauthorityname, ratingvalue, newratingpending,
+    first_seen, manual_review, gemini_insights.
 
     Args:
         master_data: The current list of master restaurant data (used to check for existing FHRSIDs).
         api_data: The raw JSON data (as a dict) from the API.
 
     Returns:
-        A list of newly added restaurant dictionaries.
+        A list of newly added restaurant dictionaries with only the specified fields.
     """
     api_establishments = api_data.get('FHRSEstablishment', {}).get('EstablishmentCollection', {}).get('EstablishmentDetail', [])
     
@@ -88,26 +91,44 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
          st.info("API response contained no establishments in 'EstablishmentDetail'.")
 
     # Ensure FHRSIDs in existing_fhrsid_set are strings
-    existing_fhrsid_set = {str(est['FHRSID']) for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
+    existing_fhrsid_set = {str(est['fhrsid']) for est in master_data if isinstance(est, dict) and 'fhrsid' in est}
     today_date = datetime.now().strftime("%Y-%m-%d")
     newly_added_restaurants: List[Dict[str, Any]] = []
 
+    # Define the fields we want to keep from the API data
+    fields_to_keep = {
+        'FHRSID': 'fhrsid',
+        'BusinessName': 'businessname',
+        'AddressLine1': 'addressline1',
+        'AddressLine2': 'addressline2',
+        'AddressLine3': 'addressline3',
+        'PostCode': 'postcode',
+        'LocalAuthorityName': 'localauthorityname',
+        'RatingValue': 'ratingvalue',
+        'NewRatingPending': 'newratingpending'
+    }
+
     for api_establishment in api_establishments:
         if isinstance(api_establishment, dict) and 'FHRSID' in api_establishment:
-            # Note: FHRSID is converted to string here for consistency within the list of dictionaries.
-            # The definitive data typing for BigQuery (e.g., to INT64 or STRING) is handled
-            # by the BigQuery utility functions (e.g., append_to_bigquery in bq_utils.py)
-            # when the DataFrame is prepared for loading, based on the target table's schema.
-            # Ensure FHRSID is treated as a string
-            fhrsid_str = str(api_establishment['FHRSID'])
-
-            # FHRSID is now a string, ensure it's stored as such
-            api_establishment['FHRSID'] = fhrsid_str
+            # Extract only the fields we want to keep
+            filtered_establishment = {}
+            
+            # Map API field names to our desired field names
+            for api_field, our_field in fields_to_keep.items():
+                if api_field in api_establishment:
+                    filtered_establishment[our_field] = api_establishment[api_field]
+                else:
+                    filtered_establishment[our_field] = None
+            
+            # Ensure fhrsid is a string
+            fhrsid_str = str(filtered_establishment['fhrsid'])
+            filtered_establishment['fhrsid'] = fhrsid_str
 
             if fhrsid_str not in existing_fhrsid_set:
-                api_establishment['first_seen'] = today_date
-                api_establishment['manual_review'] = "not reviewed"
-                newly_added_restaurants.append(api_establishment)
+                filtered_establishment['first_seen'] = today_date
+                filtered_establishment['manual_review'] = "not reviewed"
+                filtered_establishment['gemini_insights'] = None  # Initialize as None
+                newly_added_restaurants.append(filtered_establishment)
                 # Note: We do not add to existing_fhrsid_set here as master_data is not modified by this function.
                 # If multiple identical new FHRSIDs are in api_data, they will all be added. This is consistent with previous behavior of adding all to master.
     

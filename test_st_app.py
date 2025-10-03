@@ -370,7 +370,7 @@ class TestHandleFetchDataAction(unittest.TestCase):
             args, _ = self.mock_append_to_bigquery_helper.call_args
             appended_data = args[0] # First argument is new_restaurants list
             self.assertEqual(len(appended_data), 1) # Only New Cafe
-            self.assertTrue(any(d['BusinessName'] == 'New Cafe' for d in appended_data))
+            self.assertTrue(any(d['businessname'] == 'New Cafe' for d in appended_data))
             # Check that 'first_seen' was added by process_and_update_master_data
             self.assertTrue(any('first_seen' in d for d in appended_data))
 
@@ -419,7 +419,7 @@ class TestHandleFetchDataAction(unittest.TestCase):
             args, kwargs = self.mock_append_to_bigquery_helper.call_args
             appended_data_list = args[0] # new_restaurants list
             self.assertEqual(len(appended_data_list), 1) # Only the new "First Cafe"
-            self.assertEqual(appended_data_list[0]['BusinessName'], 'First Cafe')
+            self.assertEqual(appended_data_list[0]['businessname'], 'First Cafe')
             self.assertTrue('first_seen' in appended_data_list[0]) # Check for 'first_seen'
 
             # Check bq_full_path_str arguments passed to _append_new_data_to_bigquery (now positional)
