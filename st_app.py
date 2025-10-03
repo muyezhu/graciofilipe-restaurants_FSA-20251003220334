@@ -16,12 +16,12 @@ from bq_utils import (
     write_to_bigquery,
     read_from_bigquery,
     update_manual_review,
-    load_all_data_from_bq, # Added import
-    append_to_bigquery, # Added for new flow
-    BigQueryExecutionError,  # Added import
-    DataFrameConversionError # Added import
+    get_existing_fhrsids, # New import
+    append_to_bigquery,
+    BigQueryExecutionError,
+    DataFrameConversionError
 )
-from data_processing import load_json_from_local_file_path, load_master_data, process_and_update_master_data
+from data_processing import load_json_from_local_file_path, process_and_update_master_data
 
 def display_data(data_to_display: List[Dict[str, Any]]):
     """
@@ -482,14 +482,14 @@ def handle_fetch_data_action(
         st.stop()
         return []
 
-    # Validate bq_full_path_str EARLY for master data loading
+    # Validate bq_full_path_str for BigQuery operations
     if not bq_full_path_str:
-        st.error("BigQuery Table Path (for master data and writing) is missing.")
+        st.error("BigQuery Table Path is missing.")
         st.stop()
         return []
     try:
-        project_id_master_val, dataset_id_master_val, table_id_master_val = bq_full_path_str.split('.')
-        if not project_id_master_val or not dataset_id_master_val or not table_id_master_val:
+        project_id, dataset_id, table_id = bq_full_path_str.split('.')
+        if not all([project_id, dataset_id, table_id]):
             st.error("Invalid BigQuery Table Path format. Each part of 'project.dataset.table' must be non-empty.")
             st.stop()
             return []
@@ -503,72 +503,38 @@ def handle_fetch_data_action(
     if not all_api_establishments:
         st.info("No establishments found from any of the API calls. Nothing to process further.")
         st.stop()
-        # Return [] removed here to allow master data loading as per test expectation
+        return []
     st.success(f"Total establishments fetched from all API calls: {len(all_api_establishments)}")
 
-    # Prepare combined API data structure (as expected by downstream functions)
+    # Prepare combined API data structure for processing
     combined_api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': all_api_establishments}}}
 
-    # 3. Load master data
-    master_restaurant_data = [] # Initialize as empty list
-    # Validation and parsing of project_id_master_val, dataset_id_master_val, table_id_master_val
-    # from bq_full_path_str has already been done before API calls.
+    # 3. Get all FHRSIDs from the API response
+    api_fhrsid_list = [str(est['FHRSID']) for est in all_api_establishments if isinstance(est, dict) and 'FHRSID' in est]
 
-    # 3a. Load master data using load_master_data and passing load_all_data_from_bq
-    master_restaurant_data = load_master_data(
-        project_id=project_id_master_val,
-        dataset_id=dataset_id_master_val,
-        table_id=table_id_master_val,
-        load_bq_func=load_all_data_from_bq # Pass the actual function
-    )
-    # load_master_data handles logging and returns [] on error or if empty.
+    # 4. Check which of these FHRSIDs already exist in BigQuery
+    st.info(f"Checking {len(api_fhrsid_list)} FHRSIDs against BigQuery master table...")
+    existing_fhrsid_set = get_existing_fhrsids(api_fhrsid_list, project_id, dataset_id, table_id)
+    st.info(f"Found {len(existing_fhrsid_set)} existing FHRSIDs in the master table.")
 
-    # 4. Process API data with master data to find new restaurants
-    # master_restaurant_data (from BQ) is used to check for existing FHRSIDs.
-    # new_restaurants will be a list of dicts for new items.
-    new_restaurants = process_and_update_master_data(master_restaurant_data, combined_api_data)
-    # process_and_update_master_data handles its own logging for new records identified.
+    # 5. Process API data to find and prepare new restaurants
+    new_restaurants = process_and_update_master_data(combined_api_data, existing_fhrsid_set)
 
-    # 5. Append new restaurants to BigQuery
-    # The bq_full_path_str is for the same master table, which we are appending to.
-    if not bq_full_path_str:
-        st.warning("BigQuery Table Path for append is missing. Skipping BigQuery append for new records.")
-    else:
-        try:
-            project_id_append, dataset_id_append, table_id_append = bq_full_path_str.split('.')
-            if not all([project_id_append, dataset_id_append, table_id_append]):
-                st.error(f"Invalid BigQuery Table Path for append: '{bq_full_path_str}'. Each part must be non-empty.")
-            else:
-                # Call the new helper to handle the append logic
-                _append_new_data_to_bigquery(new_restaurants, project_id_append, dataset_id_append, table_id_append)
-        except ValueError:
-            st.error(f"Invalid BigQuery Table Path format for append: '{bq_full_path_str}'. Expected 'project.dataset.table'.")
-        except Exception as e: # Catch any other unexpected error during append setup
-            st.error(f"An unexpected error occurred before appending to BigQuery: {e}")
-
-
-    # 6. Handle GCS Uploads
-    # The master_restaurant_data here is the initial load from BQ.
-    # If gcs_master_output_uri_str was meant to store the *appended* state, this needs adjustment.
-    # For now, sticking to the instruction to leave as is.
-
-    # 7. Display data
-    # This displays the initial master_restaurant_data. If the display should reflect the appended data,
-    # it would need to either re-load from BQ or combine master_restaurant_data + new_restaurants (if df versions are compatible).
-    # For now, sticking to displaying initial load.
-    st.info("Displaying master data loaded from BigQuery (before current API fetch append). Refresh page or re-fetch to see appended data reflected in subsequent loads.")
-    display_data(master_restaurant_data)
-
-    # If new_restaurants were found, also display them for clarity in this run
+    # 6. Append new restaurants to BigQuery
     if new_restaurants:
-        st.subheader(f"Newly identified restaurants from this fetch ({len(new_restaurants)}):")
-        display_data(new_restaurants) # Use the same display_data function
+        _append_new_data_to_bigquery(new_restaurants, project_id, dataset_id, table_id)
+    else:
+        st.info("No new establishments to append to BigQuery.")
 
-    # The function is expected to return List[Dict[str, Any]].
-    # Returning the initial master_data for now, as the old _write_data_to_bigquery
-    # was also based on the (then modified) master_data.
-    # If the expectation is to return the "complete" data after append, this would need adjustment.
-    return master_restaurant_data
+    # 7. Display newly added data
+    if new_restaurants:
+        st.subheader(f"Newly identified and added restaurants ({len(new_restaurants)}):")
+        display_data(new_restaurants)
+    else:
+        st.info("No new restaurants were added in this run.")
+
+    # The function returns the list of newly added restaurants.
+    return new_restaurants
 
 def main_ui():
     st.title("Food Standards Agency API Explorer")
