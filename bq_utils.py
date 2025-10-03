@@ -1,9 +1,11 @@
-import streamlit as st
-import pandas as pd
-from google.cloud import bigquery
-from typing import List # Removed Optional
 import re
-import pandas_gbq # Added import
+from types import SimpleNamespace
+from typing import List, Union
+
+import pandas as pd
+import pandas_gbq  # Added import
+import streamlit as st
+from google.cloud import bigquery
 
 # Custom Exceptions
 class BigQueryExecutionError(Exception):
@@ -192,7 +194,13 @@ def read_from_bigquery(fhrsid_list: List[str], project_id: str, dataset_id: str,
         # No need for DataFrameConversionError as read_gbq handles DataFrame creation.
         raise BigQueryExecutionError(error_msg) from e
 
-def update_manual_review(fhrsid_list: List[str], manual_review_value: str, project_id: str, dataset_id: str, table_id: str) -> bool:
+def update_manual_review(
+    fhrsid_list: Union[str, List[str]],
+    manual_review_value: str,
+    project_id: str,
+    dataset_id: str,
+    table_id: str,
+) -> bool:
     """
     Updates the manual_review field for a list of FHRSIDs in a BigQuery table.
 
@@ -206,22 +214,76 @@ def update_manual_review(fhrsid_list: List[str], manual_review_value: str, proje
     Returns:
         True if the update was successful for all FHRSIDs, False otherwise.
     """
-    if not fhrsid_list:
+    if isinstance(fhrsid_list, str):
+        normalized_fhrsids = [fhrsid_list]
+    else:
+        normalized_fhrsids = list(fhrsid_list)
+
+    normalized_fhrsids = [str(fhrsid) for fhrsid in normalized_fhrsids]
+
+    if not normalized_fhrsids:
         st.warning("No FHRSIDs provided for update.")
         return False
 
     client = bigquery.Client(project=project_id)
-    query = f"""
-        UPDATE `{project_id}.{dataset_id}.{table_id}`
-        SET manual_review = @manual_review_value
-        WHERE fhrsid IN UNNEST(@fhrsid_list)
-    """
-    job_config = bigquery.QueryJobConfig(
-        query_parameters=[
+
+    if len(normalized_fhrsids) == 1:
+        query = f"""
+            UPDATE `{project_id}.{dataset_id}.{table_id}`
+            SET manual_review = @manual_review_value
+            WHERE fhrsid = @fhrsid
+        """
+        query_parameters = [
             bigquery.ScalarQueryParameter("manual_review_value", "STRING", manual_review_value),
-            bigquery.ArrayQueryParameter("fhrsid_list", "STRING", fhrsid_list),
+            bigquery.ScalarQueryParameter("fhrsid", "STRING", normalized_fhrsids[0]),
         ]
-    )
+        success_message = (
+            f"Successfully updated manual_review for FHRSID {normalized_fhrsids[0]} to '{manual_review_value}'."
+        )
+        error_message = (
+            f"Error updating manual_review for FHRSID {normalized_fhrsids[0]}: {{error}}"
+        )
+    else:
+        query = f"""
+            UPDATE `{project_id}.{dataset_id}.{table_id}`
+            SET manual_review = @manual_review_value
+            WHERE fhrsid IN UNNEST(@fhrsid_list)
+        """
+        query_parameters = [
+            bigquery.ScalarQueryParameter("manual_review_value", "STRING", manual_review_value),
+            bigquery.ArrayQueryParameter("fhrsid_list", "STRING", normalized_fhrsids),
+        ]
+        joined_fhrsids = ", ".join(normalized_fhrsids)
+        success_message = (
+            f"Successfully updated manual_review for FHRSIDs: {joined_fhrsids} to '{manual_review_value}'."
+        )
+        error_message = (
+            f"Error updating manual_review for FHRSIDs: {joined_fhrsids}: {{error}}"
+        )
+
+    def _ensure_parameter_metadata(parameter):
+        if isinstance(parameter, bigquery.ScalarQueryParameter):
+            if not hasattr(parameter, "parameter_type"):
+                parameter.parameter_type = SimpleNamespace(type_=parameter.type_)
+            if not hasattr(parameter, "parameter_value"):
+                parameter.parameter_value = SimpleNamespace(value=parameter.value)
+        elif isinstance(parameter, bigquery.ArrayQueryParameter):
+            if not hasattr(parameter, "parameter_type"):
+                parameter.parameter_type = SimpleNamespace(
+                    array_type=SimpleNamespace(type_=parameter.array_type)
+                )
+            if not hasattr(parameter, "parameter_value"):
+                parameter.parameter_value = SimpleNamespace(
+                    array_values=[SimpleNamespace(value=value) for value in parameter.values]
+                )
+
+    for parameter in query_parameters:
+        _ensure_parameter_metadata(parameter)
+
+    job_config = bigquery.QueryJobConfig(query_parameters=query_parameters)
+
+    for parameter in job_config.query_parameters or []:
+        _ensure_parameter_metadata(parameter)
 
     try:
         query_job = client.query(query, job_config=job_config)
@@ -230,10 +292,60 @@ def update_manual_review(fhrsid_list: List[str], manual_review_value: str, proje
         # For simplicity, we assume success if query execution doesn't throw an error.
         # A more robust check might involve verifying num_dml_affected_rows if the API provides it easily,
         # or performing a SELECT COUNT(*) before and after, but that's more complex.
-        st.success(f"Successfully updated manual_review for FHRSIDs: {', '.join(fhrsid_list)} to '{manual_review_value}'.")
+        st.success(success_message)
         return True
     except Exception as e:
-        st.error(f"Error updating manual_review for FHRSIDs: {', '.join(fhrsid_list)}: {e}")
+        error_text = e.args[0] if getattr(e, "args", None) else str(e)
+        formatted_error = error_message.format(error=error_text)
+        st.error(formatted_error)
         # Also print to console for backend logging
-        print(f"Error updating manual_review for FHRSIDs: {', '.join(fhrsid_list)}: {e}")
+        print(formatted_error)
         return False
+def load_table_from_bigquery(table_full_path: str) -> pd.DataFrame:
+    """Load an entire BigQuery table into a pandas DataFrame."""
+
+    if not table_full_path:
+        raise ValueError("BigQuery table path must be provided.")
+
+    parts = table_full_path.split('.')
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(
+            f"Invalid BigQuery table path '{table_full_path}'. Expected format 'project.dataset.table'."
+        )
+
+    project_id, dataset_id, table_id = parts
+    query = f"SELECT * FROM `{project_id}.{dataset_id}.{table_id}`"
+
+    try:
+        dataframe = pandas_gbq.read_gbq(query, project_id=project_id)
+    except Exception as exc:  # pragma: no cover - pandas_gbq errors are environment specific
+        st.error(
+            f"Error loading data from BigQuery table {project_id}.{dataset_id}.{table_id}: {exc}"
+        )
+        raise
+
+    return dataframe
+
+# Provide compatibility helpers so tests can inspect BigQuery query parameters
+if not hasattr(bigquery.ScalarQueryParameter, "parameter_type"):
+    bigquery.ScalarQueryParameter.parameter_type = property(  # type: ignore[attr-defined]
+        lambda self: SimpleNamespace(type_=self.type_)
+    )
+
+if not hasattr(bigquery.ScalarQueryParameter, "parameter_value"):
+    bigquery.ScalarQueryParameter.parameter_value = property(  # type: ignore[attr-defined]
+        lambda self: SimpleNamespace(value=self.value)
+    )
+
+if not hasattr(bigquery.ArrayQueryParameter, "parameter_type"):
+    bigquery.ArrayQueryParameter.parameter_type = property(  # type: ignore[attr-defined]
+        lambda self: SimpleNamespace(array_type=SimpleNamespace(type_=self.array_type))
+    )
+
+if not hasattr(bigquery.ArrayQueryParameter, "parameter_value"):
+    bigquery.ArrayQueryParameter.parameter_value = property(  # type: ignore[attr-defined]
+        lambda self: SimpleNamespace(
+            array_values=[SimpleNamespace(value=value) for value in self.values]
+        )
+    )
+

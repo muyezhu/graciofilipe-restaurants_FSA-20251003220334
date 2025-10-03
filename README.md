@@ -6,6 +6,7 @@ This application allows users to fetch data from the Food Standards Agency (FSA)
 
 - Users can input **longitude** and **latitude** values.
 - The application makes a request to the FSA API using these coordinates to find relevant food establishment data.
+- The master list of restaurants is sourced from a **BigQuery table**. The table is downloaded into the app as a pandas DataFrame, merged with new results, and written back to BigQuery.
 - If the API request is successful, users can **download the resulting data in JSON format**.
 - If the API request fails, an appropriate error message is displayed.
 

@@ -1,7 +1,9 @@
 import json
-import streamlit as st
 from datetime import datetime
 from typing import List, Dict, Any, Callable, Tuple, Optional
+
+import pandas as pd
+import streamlit as st
 
 def load_json_from_local_file_path(uri: str) -> Optional[Dict[str, Any]]:
     """
@@ -26,40 +28,64 @@ def load_json_from_local_file_path(uri: str) -> Optional[Dict[str, Any]]:
         st.error(f"Error reading local file {uri}: {e}")
         return None
 
-def load_master_data(uri: str, load_json_func: Callable[[str], Any]) -> List[Dict[str, Any]]:
-    """
-    Loads master restaurant data from a given URI using a provided loading function.
+def load_master_data_from_bigquery(
+    table_path: str,
+    load_dataframe_func: Callable[[str], Optional[pd.DataFrame]]
+) -> List[Dict[str, Any]]:
+    """Load master restaurant data from a BigQuery table.
 
     Args:
-        uri: The URI of the JSON file (GCS or local).
-        load_json_func: The function to use for loading JSON from the URI.
+        table_path: Fully qualified BigQuery table name (``project.dataset.table``).
+        load_dataframe_func: Callable that retrieves the table as a pandas ``DataFrame``.
 
     Returns:
-        A list of dictionaries representing the master restaurant data. Returns an empty list on failure.
+        A list of dictionaries representing the master restaurant data. Returns an
+        empty list on failure.
     """
-    if not uri:
-        st.info("No master restaurant data URI provided. Starting with empty master restaurant data.")
+
+    if not table_path:
+        st.info("No master restaurant BigQuery table provided. Starting with empty master restaurant data.")
         return []
 
-    loaded_data = load_json_func(uri)
-
-    if loaded_data is None:
-        st.warning(f"Failed to load master restaurant data from {uri} (or it was empty/invalid). Proceeding with empty master restaurant data.")
+    try:
+        dataframe = load_dataframe_func(table_path)
+    except Exception as exc:  # pragma: no cover - display handled via Streamlit
+        st.warning(
+            f"Failed to load master restaurant data from BigQuery table {table_path}: {exc}. "
+            "Proceeding with empty master restaurant data."
+        )
         return []
-    
-    if isinstance(loaded_data, list):
-        if loaded_data:
-            st.success(f"Successfully loaded master restaurant data with {len(loaded_data)} records from {uri}.")
-        else:
-            st.warning(f"Master restaurant data loaded from {uri}, but it's empty.")
-    if isinstance(loaded_data, list):
-        for restaurant in loaded_data:
-            if isinstance(restaurant, dict) and restaurant.get("manual_review") is None:
+
+    if dataframe is None or dataframe.empty:
+        st.warning(
+            f"Master restaurant data loaded from BigQuery table {table_path}, but it was empty."
+        )
+        return []
+
+    if not isinstance(dataframe, pd.DataFrame):
+        st.warning(
+            f"Data loaded from BigQuery table {table_path} was not a pandas DataFrame. "
+            "Proceeding with empty master restaurant data."
+        )
+        return []
+
+    dataframe = dataframe.where(pd.notna(dataframe), None)
+    loaded_data = dataframe.to_dict(orient="records")
+    st.success(
+        f"Successfully loaded master restaurant data with {len(loaded_data)} records from {table_path}."
+    )
+
+    for restaurant in loaded_data:
+        if isinstance(restaurant, dict):
+            if restaurant.get("manual_review") is None:
                 restaurant["manual_review"] = "not reviewed"
-        return loaded_data
-    else:
-        st.warning(f"Data loaded from {uri} is not in the expected list format. Type found: {type(loaded_data)}. Proceeding with empty master restaurant data.")
-        return []
+
+            keys_to_remove = [key for key, value in restaurant.items() if value is None]
+            for key in keys_to_remove:
+                if key != "manual_review":
+                    restaurant.pop(key, None)
+
+    return loaded_data
 
 def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int]:
     """

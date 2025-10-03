@@ -1,5 +1,5 @@
-import pytest
-from data_processing import load_master_data, process_and_update_master_data
+import pandas as pd
+from data_processing import load_master_data_from_bigquery, process_and_update_master_data
 from unittest.mock import MagicMock, patch
 
 # Test cases for load_master_data
@@ -8,14 +8,14 @@ def test_load_master_data_initializes_manual_review():
     Tests that load_master_data initializes 'manual_review' to 'not reviewed'
     if it's missing from a record.
     """
-    mock_load_json_func = MagicMock()
-    input_data = [
+    mock_load_dataframe_func = MagicMock()
+    input_data = pd.DataFrame([
         {"FHRSID": "1", "BusinessName": "Restaurant A"}, # Missing manual_review
         {"FHRSID": "2", "BusinessName": "Restaurant B", "manual_review": "reviewed"}, # Has manual_review
         {"FHRSID": "3", "BusinessName": "Restaurant C", "gemini_insights": "has_insight"}, # Missing manual_review, gemini_insights should be preserved
         {"FHRSID": "4", "BusinessName": "Restaurant D", "manual_review": "reviewed", "gemini_insights": "has_insight"} # Has both, gemini_insights should be preserved
-    ]
-    mock_load_json_func.return_value = input_data
+    ])
+    mock_load_dataframe_func.return_value = input_data
 
     expected_data = [
         {"FHRSID": "1", "BusinessName": "Restaurant A", "manual_review": "not reviewed"},
@@ -24,17 +24,17 @@ def test_load_master_data_initializes_manual_review():
         {"FHRSID": "4", "BusinessName": "Restaurant D", "manual_review": "reviewed", "gemini_insights": "has_insight"}
     ]
 
-    result = load_master_data("dummy_uri", mock_load_json_func)
+    result = load_master_data_from_bigquery("project.dataset.table", mock_load_dataframe_func)
     assert result == expected_data, "manual_review not initialized correctly"
 
 def test_load_master_data_empty_input():
-    mock_load_json_func = MagicMock(return_value=[])
-    result = load_master_data("dummy_uri", mock_load_json_func)
+    mock_load_dataframe_func = MagicMock(return_value=pd.DataFrame())
+    result = load_master_data_from_bigquery("project.dataset.table", mock_load_dataframe_func)
     assert result == []
 
 def test_load_master_data_none_input():
-    mock_load_json_func = MagicMock(return_value=None)
-    result = load_master_data("dummy_uri", mock_load_json_func)
+    mock_load_dataframe_func = MagicMock(return_value=None)
+    result = load_master_data_from_bigquery("project.dataset.table", mock_load_dataframe_func)
     assert result == []
 
 # Test cases for process_and_update_master_data

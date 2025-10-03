@@ -1,8 +1,7 @@
 # Standard Library
-import json
 import time
 from datetime import datetime
-from typing import List, Dict, Any # Simplified and reordered
+from typing import List, Dict, Any  # Simplified and reordered
 
 # Third-party
 import pandas as pd
@@ -17,10 +16,11 @@ from bq_utils import (
     read_from_bigquery,
     update_manual_review,
     BigQueryExecutionError,  # Added import
-    DataFrameConversionError # Added import
+    DataFrameConversionError,  # Added import
+    load_table_from_bigquery,
 )
-from data_processing import load_json_from_local_file_path, load_master_data, process_and_update_master_data
-from gcs_utils import load_json_from_gcs, upload_to_gcs
+from data_processing import load_master_data_from_bigquery, process_and_update_master_data
+from gcs_utils import upload_to_gcs
 
 def display_data(data_to_display: List[Dict[str, Any]]):
     """
@@ -343,7 +343,6 @@ def handle_fetch_data_action(
     coordinate_pairs_str: str,
     max_results: int,
     gcs_destination_uri_str: str,
-    master_list_uri_str: str,
     gcs_master_output_uri_str: str,
     bq_full_path_str: str
 ) -> List[Dict[str, Any]]:
@@ -367,12 +366,11 @@ def handle_fetch_data_action(
     # Prepare combined API data structure (as expected by downstream functions)
     combined_api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': all_api_establishments}}}
 
-    # 3. Load master data
-    if master_list_uri_str.startswith("gs://"):
-        load_function = load_json_from_gcs
-    else:
-        load_function = load_json_from_local_file_path
-    master_restaurant_data = load_master_data(master_list_uri_str, load_function)
+    # 3. Load master data from BigQuery
+    master_restaurant_data = load_master_data_from_bigquery(
+        bq_full_path_str,
+        load_table_from_bigquery,
+    )
 
     # 4. Process API data with master data
     master_restaurant_data, _ = process_and_update_master_data(master_restaurant_data, combined_api_data)
@@ -415,17 +413,21 @@ def main_ui():
         coordinate_pairs_input = st.text_area("Enter longitude,latitude pairs (one per line):")
         # These _ui variables are used to distinguish from the parameters of handle_fetch_data_action
         max_results_input_ui = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
-        gcs_destination_uri_ui = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
-        master_list_uri_ui = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
-        gcs_master_dictionary_output_uri_ui = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
-        bq_full_path_ui = st.text_input("Enter BigQuery Table Path (project.dataset.table)")
+        gcs_destination_uri_ui = st.text_input(
+            "Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)"
+        )
+        gcs_master_dictionary_output_uri_ui = st.text_input(
+            "Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)"
+        )
+        bq_full_path_ui = st.text_input(
+            "Enter BigQuery Master Table Path (project.dataset.table)"
+        )
 
         if st.button("Fetch Data"):
             handle_fetch_data_action(
                 coordinate_pairs_str=coordinate_pairs_input,
                 max_results=max_results_input_ui,
                 gcs_destination_uri_str=gcs_destination_uri_ui,
-                master_list_uri_str=master_list_uri_ui,
                 gcs_master_output_uri_str=gcs_master_dictionary_output_uri_ui,
                 bq_full_path_str=bq_full_path_ui
             )
