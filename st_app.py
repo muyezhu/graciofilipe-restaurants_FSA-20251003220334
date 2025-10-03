@@ -17,7 +17,6 @@ from bq_utils import (
     read_from_bigquery,
     update_manual_review,
     BigQueryExecutionError,  # Added import
-    DataFrameConversionError # Added import
 )
 from data_processing import load_json_from_local_file_path, load_master_data, process_and_update_master_data
 from gcs_utils import load_json_from_gcs, upload_to_gcs
@@ -53,7 +52,7 @@ def display_data(data_to_display: List[Dict[str, Any]]):
         except Exception as json_e:
             st.error(f"Could not even display master restaurant data as JSON: {json_e}")
 
-def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, st_object, read_from_bq_func, pd_concat_func):
+def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, st_object, read_from_bq_func):
     """
     Handles the logic for the FHRSID lookup.
     Args:
@@ -61,7 +60,6 @@ def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, s
         bq_table_lookup_input_str: The string input for the BigQuery table.
         st_object: The streamlit object (or mock) for UI calls.
         read_from_bq_func: Function to call for reading from BigQuery.
-        pd_concat_func: Function to call for concatenating pandas DataFrames (not strictly needed if read_from_bq_func returns combined df).
     """
     # Initialize or clear session state variables at the beginning of the logic
     st_object.session_state.fhrsid_df = None
@@ -88,29 +86,14 @@ def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, s
 
         st_object.info(f"FHRSID Lookup: Processing {len(fhrsid_list_requested)} FHRSID(s): {', '.join(fhrsid_list_requested)}")
 
-        all_dfs_collected = []
-        # Keep track of FHRSIDs that caused an error during their individual lookup
-        errored_fhrsids_during_lookup = []
-
-        for fhrsid_item in fhrsid_list_requested:
-            st_object.write(f"Looking up FHRSID: {fhrsid_item}...")
-            try:
-                current_df = read_from_bq_func([fhrsid_item], project_id, dataset_id, table_id)
-                if current_df is not None and not current_df.empty:
-                    all_dfs_collected.append(current_df)
-            except (BigQueryExecutionError, DataFrameConversionError) as e:
-                st_object.warning(f"Error looking up FHRSID {fhrsid_item}: {e}")
-                errored_fhrsids_during_lookup.append(fhrsid_item)
-            except Exception as e:
-                st_object.warning(f"An unexpected error occurred for FHRSID {fhrsid_item}: {e}")
-                errored_fhrsids_during_lookup.append(fhrsid_item)
-
         final_df = None
-        if all_dfs_collected:
-            if len(all_dfs_collected) == 1:
-                final_df = all_dfs_collected[0]
-            else:
-                final_df = pd_concat_func(all_dfs_collected, ignore_index=True)
+        try:
+            # A single call to the read function for all requested FHRSIDs
+            final_df = read_from_bq_func(fhrsid_list_requested, project_id, dataset_id, table_id)
+        except BigQueryExecutionError as e:
+            st_object.error(f"An error occurred during BigQuery lookup: {e}")
+        except Exception as e:
+            st_object.error(f"An unexpected error occurred during lookup: {e}")
 
         if final_df is not None and not final_df.empty:
             if 'fhrsid' in final_df.columns:
@@ -118,25 +101,18 @@ def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, s
                 st_object.session_state.successful_fhrsids = successful_fhrsids_from_df
                 st_object.session_state.fhrsid_df = final_df # Store the dataframe
             else:
-                # successful_fhrsids_from_df remains empty / session state not updated with fhrsids
                 st_object.error("FHRSID column ('fhrsid') missing in returned data. Cannot determine successful lookups.")
-                # st.session_state.fhrsid_df remains None
 
-            if st_object.session_state.successful_fhrsids: # Check session state instead of local var
+            if st_object.session_state.successful_fhrsids:
                 st_object.success(f"Data found for FHRSIDs: {', '.join(st_object.session_state.successful_fhrsids)}")
-                # The dataframe will be displayed in main_ui based on session_state
 
             failed_fhrsids = [f_id for f_id in fhrsid_list_requested if f_id not in st_object.session_state.successful_fhrsids]
             if failed_fhrsids:
-                st_object.warning(f"No data found or error for FHRSIDs: {', '.join(failed_fhrsids)}")
+                st_object.warning(f"No data found for FHRSIDs: {', '.join(failed_fhrsids)}")
 
-            # This condition might need adjustment based on whether final_df could be non-empty but no *matching* FHRSIDs were found
-            if not st_object.session_state.successful_fhrsids and not failed_fhrsids and not final_df.empty:
-                 st_object.warning(f"Data returned but no matching FHRSIDs found for: {fhrsid_input_str} in {bq_table_lookup_input_str}.")
-
-        else: # final_df is None or empty
-            st_object.warning(f"No data found for the provided FHRSIDs: {fhrsid_input_str} in {bq_table_lookup_input_str}, or an error occurred during lookup for all specified IDs.")
-            # Ensure session state is cleared if no data
+        else: # final_df is None or empty after lookup attempt
+            # The warning message is now more direct as the lookup was a single batch operation
+            st_object.warning(f"No data found for the provided FHRSIDs: {fhrsid_input_str} in {bq_table_lookup_input_str}.")
             st_object.session_state.fhrsid_df = None
             st_object.session_state.successful_fhrsids = []
 
@@ -145,7 +121,7 @@ def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, s
         st_object.session_state.fhrsid_df = None
         st_object.session_state.successful_fhrsids = []
     except Exception as e:
-        st_object.error(f"An unexpected error occurred during lookup: {e}")
+        st_object.error(f"An unexpected error occurred: {e}")
         st_object.session_state.fhrsid_df = None
         st_object.session_state.successful_fhrsids = []
 
@@ -360,7 +336,6 @@ def main_ui():
                 st.session_state.bq_table_lookup_input_str_ui,
                 st,
                 read_from_bigquery,
-                pd.concat
             )
 
         # Display data and update UI based on session_state populated by fhrsid_lookup_logic
@@ -430,8 +405,7 @@ def main_ui():
                                         fhrsids_to_refresh_str,
                                         st.session_state.bq_table_lookup_input_str_ui,
                                         st,
-                                        read_from_bigquery,
-                                        pd.concat
+                                        read_from_bigquery
                                     )
                                     st.rerun()
                         except ValueError:
