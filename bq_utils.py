@@ -175,7 +175,7 @@ def read_from_bigquery(fhrsid_list: List[str], project_id: str, dataset_id: str,
     Reads data from a BigQuery table for a list of FHRSIDs using pandas-gbq.
 
     Args:
-        fhrsid_list: A list of FHRSIDs (integers) to filter by.
+        fhrsid_list: A list of FHRSIDs (as strings) to filter by.
         project_id: The Google Cloud project ID.
         dataset_id: The BigQuery dataset ID.
         table_id: The BigQuery table ID.
