@@ -91,7 +91,8 @@ gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Resta
 # Conditional UI for "FHRSID Lookup" mode
 elif app_mode == "FHRSID Lookup":
     st.subheader("FHRSID Lookup")
-    fhrsid_input = st.text_input("Enter FHRSID:")
+    st.info("You can enter a single FHRSID or multiple FHRSIDs separated by colons (e.g., 12345:67890:11111)")
+    fhrsid_input = st.text_input("Enter FHRSID(s) - use colon (:) to separate multiple IDs:")
     bq_table_lookup_input = st.text_input("Enter BigQuery Table Path for Lookup (project.dataset.table):")
 
     if st.button("Lookup FHRSID"):
@@ -105,12 +106,27 @@ elif app_mode == "FHRSID Lookup":
                 else:
                     retrieved_data = read_from_bigquery(fhrsid_input, project_id, dataset_id, table_id)
                     if retrieved_data is not None and not retrieved_data.empty:
-                        st.success(f"Data found for FHRSID: {fhrsid_input}")
+                        # Count how many unique FHRSIDs were found
+                        num_ids_requested = len([id.strip() for id in fhrsid_input.split(':') if id.strip()])
+                        num_ids_found = retrieved_data['fhrsid'].nunique() if 'fhrsid' in retrieved_data.columns else len(retrieved_data)
+                        
+                        if num_ids_requested == 1:
+                            st.success(f"Data found for FHRSID: {fhrsid_input}")
+                        else:
+                            st.success(f"Data found for {num_ids_found} out of {num_ids_requested} requested FHRSID(s)")
+                            if num_ids_found < num_ids_requested:
+                                st.info(f"Some FHRSIDs may not have been found in the database")
+                        
                         st.dataframe(retrieved_data)
+                        st.info(f"Total rows retrieved: {len(retrieved_data)}")
                     else:
                         # read_from_bigquery prints its own messages for "No data found" or "Error querying"
                         # This message is a fallback or summary for the UI
-                        st.warning(f"No data found for FHRSID: {fhrsid_input} in {bq_table_lookup_input}, or an error occurred during lookup.")
+                        num_ids_requested = len([id.strip() for id in fhrsid_input.split(':') if id.strip()])
+                        if num_ids_requested == 1:
+                            st.warning(f"No data found for FHRSID: {fhrsid_input} in {bq_table_lookup_input}, or an error occurred during lookup.")
+                        else:
+                            st.warning(f"No data found for any of the {num_ids_requested} FHRSID(s) in {bq_table_lookup_input}, or an error occurred during lookup.")
             except ValueError:
                 st.error("Invalid BigQuery Table Path format. Expected 'project.dataset.table'.")
             except Exception as e:

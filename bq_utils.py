@@ -89,33 +89,55 @@ def write_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_
 
 def read_from_bigquery(fhrsid: str, project_id: str, dataset_id: str, table_id: str) -> Optional[pd.DataFrame]:
     """
-    Reads data from a BigQuery table for a specific FHRSID.
+    Reads data from a BigQuery table for one or more FHRSIDs.
 
     Args:
-        fhrsid: The FHRSID to filter by.
+        fhrsid: The FHRSID(s) to filter by. Can be a single ID or multiple IDs separated by colons.
         project_id: The Google Cloud project ID.
         dataset_id: The BigQuery dataset ID.
         table_id: The BigQuery table ID.
 
     Returns:
-        A Pandas DataFrame containing the data for the FHRSID, or None if no data is found or an error occurs.
+        A Pandas DataFrame containing the data for the FHRSID(s), or None if no data is found or an error occurs.
     """
     table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
     client = bigquery.Client(project=project_id)
-    query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid = @fhrsid"
-    job_config = bigquery.QueryJobConfig(
-        query_parameters=[bigquery.ScalarQueryParameter("fhrsid", "STRING", fhrsid)]
-    )
+    
+    # Parse the fhrsid input - split by colon and clean up whitespace
+    fhrsid_list = [id.strip() for id in fhrsid.split(':') if id.strip()]
+    
+    if not fhrsid_list:
+        print("No valid FHRSIDs provided")
+        return None
+    
+    # If single FHRSID, use the original query with parameter
+    if len(fhrsid_list) == 1:
+        query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid = @fhrsid"
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[bigquery.ScalarQueryParameter("fhrsid", "STRING", fhrsid_list[0])]
+        )
+    else:
+        # For multiple FHRSIDs, use IN clause with array parameter
+        query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid IN UNNEST(@fhrsid_list)"
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[bigquery.ArrayQueryParameter("fhrsid_list", "STRING", fhrsid_list)]
+        )
 
     try:
         query_job = client.query(query, job_config=job_config)
         df = query_job.to_dataframe()
 
         if df.empty:
-            print(f"No data found for FHRSID {fhrsid}")
+            if len(fhrsid_list) == 1:
+                print(f"No data found for FHRSID {fhrsid_list[0]}")
+            else:
+                print(f"No data found for FHRSIDs: {', '.join(fhrsid_list)}")
             return None
 
         return df
     except Exception as e: # Catching generic Exception as per requirement, consider more specific exceptions like google.cloud.exceptions.NotFound
-        print(f"Error querying BigQuery for FHRSID {fhrsid}: {e}")
+        if len(fhrsid_list) == 1:
+            print(f"Error querying BigQuery for FHRSID {fhrsid_list[0]}: {e}")
+        else:
+            print(f"Error querying BigQuery for FHRSIDs {', '.join(fhrsid_list)}: {e}")
         return None
