@@ -15,6 +15,7 @@ from bq_utils import (
     sanitize_column_name,
     write_to_bigquery,
     read_from_bigquery,
+    read_from_bigquery_pandas_gbq,  # New pandas_gbq function
     update_manual_review,
     BigQueryExecutionError,  # Added import
     DataFrameConversionError # Added import
@@ -53,8 +54,115 @@ def display_data(data_to_display: List[Dict[str, Any]]):
         except Exception as json_e:
             st.error(f"Could not even display master restaurant data as JSON: {json_e}")
 
+def fhrsid_lookup_logic_pandas_gbq(fhrsid_input_str: str, bq_table_lookup_input_str: str, st_object):
+    """
+    Handles the logic for the FHRSID lookup using pandas_gbq for efficient batch queries.
+    
+    This refactored version processes all FHRSIDs in a single BigQuery request,
+    which is much more efficient than making individual queries for each FHRSID.
+    
+    Args:
+        fhrsid_input_str: The string input for FHRSIDs (colon-separated).
+        bq_table_lookup_input_str: The string input for the BigQuery table (project.dataset.table).
+        st_object: The streamlit object (or mock) for UI calls.
+    """
+    # Initialize or clear session state variables at the beginning of the logic
+    st_object.session_state.fhrsid_df = None
+    st_object.session_state.successful_fhrsids = []
+
+    if not bq_table_lookup_input_str:
+        st_object.error("BigQuery Table Path is required.")
+        return
+    if not fhrsid_input_str:
+        st_object.error("Please enter one or more FHRSIDs.")
+        return
+
+    try:
+        # Parse and validate the BigQuery table path
+        project_id, dataset_id, table_id = bq_table_lookup_input_str.split('.')
+        if not project_id or not dataset_id or not table_id:
+            st_object.error("Invalid BigQuery Table Path format. Each part of 'project.dataset.table' must be non-empty.")
+            return
+
+        # Parse and clean the FHRSID list
+        fhrsid_list_requested = [fhrsid.strip() for fhrsid in fhrsid_input_str.split(':') if fhrsid.strip()]
+        fhrsid_list_requested = [f_id for f_id in fhrsid_list_requested if f_id]
+        
+        if not fhrsid_list_requested:
+            st_object.error("Please enter valid FHRSIDs.")
+            return
+
+        st_object.info(f"FHRSID Lookup: Processing {len(fhrsid_list_requested)} FHRSID(s) in a single batch query...")
+        
+        # Display the FHRSIDs being looked up
+        with st_object.expander("FHRSIDs being queried:", expanded=False):
+            st_object.write(", ".join(fhrsid_list_requested))
+
+        # Use pandas_gbq to fetch all FHRSIDs in a single query
+        try:
+            with st_object.spinner(f"Querying BigQuery for {len(fhrsid_list_requested)} FHRSIDs..."):
+                result_df = read_from_bigquery_pandas_gbq(
+                    fhrsid_list=fhrsid_list_requested,
+                    project_id=project_id,
+                    dataset_id=dataset_id,
+                    table_id=table_id
+                )
+            
+            if result_df is not None and not result_df.empty:
+                # Check if the fhrsid column exists
+                if 'fhrsid' in result_df.columns:
+                    # Get the list of FHRSIDs that were successfully found
+                    successful_fhrsids_from_df = result_df['fhrsid'].astype(str).unique().tolist()
+                    st_object.session_state.successful_fhrsids = successful_fhrsids_from_df
+                    st_object.session_state.fhrsid_df = result_df  # Store the dataframe
+                    
+                    # Report success
+                    st_object.success(f"✅ Data found for {len(successful_fhrsids_from_df)} FHRSID(s) out of {len(fhrsid_list_requested)} requested")
+                    
+                    # Identify which FHRSIDs were not found
+                    failed_fhrsids = [f_id for f_id in fhrsid_list_requested if f_id not in successful_fhrsids_from_df]
+                    if failed_fhrsids:
+                        with st_object.expander(f"⚠️ No data found for {len(failed_fhrsids)} FHRSID(s):", expanded=False):
+                            st_object.write(", ".join(failed_fhrsids))
+                    
+                    # Display summary statistics
+                    st_object.info(f"📊 Retrieved {len(result_df)} total rows for {len(successful_fhrsids_from_df)} unique FHRSIDs")
+                    
+                else:
+                    st_object.error("FHRSID column ('fhrsid') missing in returned data. Cannot determine successful lookups.")
+                    st_object.session_state.fhrsid_df = None
+                    st_object.session_state.successful_fhrsids = []
+                    
+            else:
+                # No data found for any of the FHRSIDs
+                st_object.warning(f"No data found for any of the {len(fhrsid_list_requested)} provided FHRSIDs in table {bq_table_lookup_input_str}")
+                st_object.session_state.fhrsid_df = None
+                st_object.session_state.successful_fhrsids = []
+                
+        except BigQueryExecutionError as e:
+            st_object.error(f"BigQuery error during lookup: {e}")
+            st_object.session_state.fhrsid_df = None
+            st_object.session_state.successful_fhrsids = []
+        except Exception as e:
+            st_object.error(f"An unexpected error occurred during batch lookup: {e}")
+            st_object.session_state.fhrsid_df = None
+            st_object.session_state.successful_fhrsids = []
+
+    except ValueError:
+        st_object.error("Invalid BigQuery Table Path format. Expected 'project.dataset.table'.")
+        st_object.session_state.fhrsid_df = None
+        st_object.session_state.successful_fhrsids = []
+    except Exception as e:
+        st_object.error(f"An unexpected error occurred during lookup: {e}")
+        st_object.session_state.fhrsid_df = None
+        st_object.session_state.successful_fhrsids = []
+
+
+# Keep the old function for backwards compatibility but mark it as deprecated
 def fhrsid_lookup_logic(fhrsid_input_str: str, bq_table_lookup_input_str: str, st_object, read_from_bq_func, pd_concat_func):
     """
+    DEPRECATED: Use fhrsid_lookup_logic_pandas_gbq instead.
+    
     Handles the logic for the FHRSID lookup.
     Args:
         fhrsid_input_str: The string input for FHRSIDs.
@@ -354,13 +462,11 @@ def main_ui():
         )
 
         if st.button("Lookup FHRSIDs"):
-            # Call the logic function which now modifies session_state
-            fhrsid_lookup_logic(
+            # Call the new pandas_gbq logic function which modifies session_state
+            fhrsid_lookup_logic_pandas_gbq(
                 st.session_state.fhrsid_input_str_ui,
                 st.session_state.bq_table_lookup_input_str_ui,
-                st,
-                read_from_bigquery,
-                pd.concat
+                st
             )
 
         # Display data and update UI based on session_state populated by fhrsid_lookup_logic
@@ -423,15 +529,13 @@ def main_ui():
                                     # or just the selected_fhrsids_for_update if we only want to see the ones we just changed.
                                     # Let's re-lookup all previously successful FHRSIDs to maintain context.
 
-                                    # Convert list of FHRSIDs to colon-separated string for fhrsid_lookup_logic
+                                    # Convert list of FHRSIDs to colon-separated string for fhrsid_lookup_logic_pandas_gbq
                                     fhrsids_to_refresh_str = ":".join(st.session_state.successful_fhrsids)
 
-                                    fhrsid_lookup_logic(
+                                    fhrsid_lookup_logic_pandas_gbq(
                                         fhrsids_to_refresh_str,
                                         st.session_state.bq_table_lookup_input_str_ui,
-                                        st,
-                                        read_from_bigquery,
-                                        pd.concat
+                                        st
                                     )
                                     st.rerun()
                         except ValueError:

@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import pandas_gbq
 from google.cloud import bigquery
 from typing import List, Optional
 import re
@@ -155,6 +156,68 @@ def read_from_bigquery(fhrsid_list: List[str], project_id: str, dataset_id: str,
         error_msg = f"An unexpected error occurred while querying BigQuery for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}: {e}"
         print(error_msg)
         # Wrap unexpected errors in BigQueryExecutionError for consistency
+        raise BigQueryExecutionError(error_msg) from e
+
+def read_from_bigquery_pandas_gbq(fhrsid_list: List[str], project_id: str, dataset_id: str, table_id: str) -> Optional[pd.DataFrame]:
+    """
+    Reads data from a BigQuery table for a list of FHRSIDs using pandas_gbq.
+    
+    This function is more efficient than the google-cloud-bigquery client for 
+    reading data directly into pandas DataFrames, especially for batch operations.
+    
+    Args:
+        fhrsid_list: A list of FHRSIDs to filter by.
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+        
+    Returns:
+        A Pandas DataFrame containing the data for the FHRSIDs, or None if no data is found or an error occurs.
+    """
+    if not fhrsid_list:
+        st.warning("No FHRSIDs provided for lookup.")
+        return None
+        
+    table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
+    
+    # Convert list to a format suitable for SQL IN clause
+    # Escape single quotes in FHRSIDs to prevent SQL injection
+    escaped_fhrsids = [fhrsid.replace("'", "''") for fhrsid in fhrsid_list]
+    fhrsid_list_str = "', '".join(escaped_fhrsids)
+    
+    # Build the SQL query
+    query = f"""
+    SELECT * 
+    FROM `{table_ref_str}` 
+    WHERE fhrsid IN ('{fhrsid_list_str}')
+    """
+    
+    # Log the query for debugging
+    print(f"Executing pandas_gbq query for table: {table_ref_str}")
+    print(f"With FHRSID list: {fhrsid_list}")
+    
+    try:
+        # Use pandas_gbq to read the data directly into a DataFrame
+        # This handles authentication automatically using Application Default Credentials
+        df = pandas_gbq.read_gbq(
+            query=query,
+            project_id=project_id,
+            dialect='standard',
+            use_bqstorage_api=False,  # Set to True if you have BigQuery Storage API enabled for better performance
+            progress_bar_type=None  # Disable progress bar for cleaner output in Streamlit
+        )
+        
+        if df.empty:
+            print(f"Query executed successfully but returned no data for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}")
+            return None
+            
+        print(f"Successfully retrieved {len(df)} rows for {len(df['fhrsid'].unique())} unique FHRSIDs")
+        return df
+        
+    except Exception as e:
+        error_msg = f"Error reading from BigQuery using pandas_gbq for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}: {e}"
+        print(error_msg)
+        st.error(error_msg)
         raise BigQueryExecutionError(error_msg) from e
 
 def update_manual_review(fhrsid_list: List[str], manual_review_value: str, project_id: str, dataset_id: str, table_id: str) -> bool:

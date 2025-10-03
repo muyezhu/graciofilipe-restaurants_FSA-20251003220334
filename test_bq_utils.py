@@ -1,7 +1,7 @@
 import pytest
 import pandas as pd
 from unittest.mock import patch, MagicMock, call
-from bq_utils import read_from_bigquery, update_manual_review # Ensure this import matches your file structure
+from bq_utils import read_from_bigquery, read_from_bigquery_pandas_gbq, update_manual_review # Ensure this import matches your file structure
 from google.cloud import bigquery, exceptions # Import exceptions for error testing
 
 # Fixture for mock BigQuery client (from existing tests)
@@ -366,3 +366,141 @@ def test_read_from_bigquery_batch_to_dataframe_conversion_error(mock_bq_client_c
     print_conversion_error_expected_msg = f"Error converting query result to DataFrame for FHRSIDs: {', '.join(fhrsid_list)} from table {project_id}.{dataset_id}.{table_id}: {conversion_error_message}"
     mock_print.assert_any_call(print_conversion_error_expected_msg)
     mock_print.assert_any_call(f"Executing BigQuery query: SELECT * FROM `{project_id}.{dataset_id}.{table_id}` WHERE fhrsid IN UNNEST(@fhrsid_list)")
+
+
+# --- Tests for read_from_bigquery_pandas_gbq ---
+
+@patch('bq_utils.st')
+@patch('bq_utils.print')
+@patch('bq_utils.pandas_gbq.read_gbq')
+def test_read_from_bigquery_pandas_gbq_success(mock_read_gbq, mock_print, mock_st):
+    """Test successful batch read using pandas_gbq"""
+    expected_df = pd.DataFrame({
+        'fhrsid': ['123', '456', '789'],
+        'BusinessName': ['Restaurant A', 'Restaurant B', 'Restaurant C'],
+        'manual_review': ['Approved', None, 'Pending']
+    })
+    mock_read_gbq.return_value = expected_df
+    
+    fhrsid_list = ['123', '456', '789']
+    project_id = 'test-project'
+    dataset_id = 'test-dataset'
+    table_id = 'test-table'
+    
+    result = read_from_bigquery_pandas_gbq(fhrsid_list, project_id, dataset_id, table_id)
+    
+    # Check the result DataFrame
+    pd.testing.assert_frame_equal(result, expected_df)
+    
+    # Check that pandas_gbq.read_gbq was called with correct parameters
+    expected_query = f"""
+    SELECT * 
+    FROM `{project_id}.{dataset_id}.{table_id}` 
+    WHERE fhrsid IN ('123', '456', '789')
+    """
+    
+    mock_read_gbq.assert_called_once()
+    args, kwargs = mock_read_gbq.call_args
+    actual_query = kwargs.get('query')
+    
+    # Normalize whitespace for comparison
+    assert "".join(actual_query.split()) == "".join(expected_query.split())
+    assert kwargs.get('project_id') == project_id
+    assert kwargs.get('dialect') == 'standard'
+    assert kwargs.get('use_bqstorage_api') == False
+    assert kwargs.get('progress_bar_type') is None
+    
+    # Check logging
+    mock_print.assert_any_call(f"Executing pandas_gbq query for table: {project_id}.{dataset_id}.{table_id}")
+    mock_print.assert_any_call(f"With FHRSID list: {fhrsid_list}")
+    mock_print.assert_any_call(f"Successfully retrieved 3 rows for 3 unique FHRSIDs")
+
+
+@patch('bq_utils.st')
+@patch('bq_utils.print')
+@patch('bq_utils.pandas_gbq.read_gbq')
+def test_read_from_bigquery_pandas_gbq_empty_result(mock_read_gbq, mock_print, mock_st):
+    """Test when pandas_gbq returns empty DataFrame"""
+    mock_read_gbq.return_value = pd.DataFrame()
+    
+    fhrsid_list = ['999']
+    project_id = 'test-project'
+    dataset_id = 'test-dataset'
+    table_id = 'test-table'
+    
+    result = read_from_bigquery_pandas_gbq(fhrsid_list, project_id, dataset_id, table_id)
+    
+    assert result is None
+    
+    # Check logging
+    mock_print.assert_any_call(f"Query executed successfully but returned no data for FHRSIDs: 999 from table {project_id}.{dataset_id}.{table_id}")
+
+
+@patch('bq_utils.st')
+@patch('bq_utils.print')
+def test_read_from_bigquery_pandas_gbq_empty_input_list(mock_print, mock_st):
+    """Test when empty FHRSID list is provided"""
+    fhrsid_list = []
+    project_id = 'test-project'
+    dataset_id = 'test-dataset'
+    table_id = 'test-table'
+    
+    result = read_from_bigquery_pandas_gbq(fhrsid_list, project_id, dataset_id, table_id)
+    
+    assert result is None
+    mock_st.warning.assert_called_once_with("No FHRSIDs provided for lookup.")
+
+
+@patch('bq_utils.st')
+@patch('bq_utils.print')
+@patch('bq_utils.pandas_gbq.read_gbq')
+def test_read_from_bigquery_pandas_gbq_sql_injection_protection(mock_read_gbq, mock_print, mock_st):
+    """Test that single quotes in FHRSIDs are properly escaped"""
+    expected_df = pd.DataFrame({'fhrsid': ["O'Brien's"], 'BusinessName': ['Test Restaurant']})
+    mock_read_gbq.return_value = expected_df
+    
+    # FHRSID with single quote that could cause SQL injection if not escaped
+    fhrsid_list = ["O'Brien's", "Test'123"]
+    project_id = 'test-project'
+    dataset_id = 'test-dataset'
+    table_id = 'test-table'
+    
+    result = read_from_bigquery_pandas_gbq(fhrsid_list, project_id, dataset_id, table_id)
+    
+    pd.testing.assert_frame_equal(result, expected_df)
+    
+    # Check that the query has escaped single quotes
+    expected_query = f"""
+    SELECT * 
+    FROM `{project_id}.{dataset_id}.{table_id}` 
+    WHERE fhrsid IN ('O''Brien''s', 'Test''123')
+    """
+    
+    args, kwargs = mock_read_gbq.call_args
+    actual_query = kwargs.get('query')
+    
+    # Check that quotes are properly escaped
+    assert "O''Brien''s" in actual_query
+    assert "Test''123" in actual_query
+
+
+@patch('bq_utils.st')
+@patch('bq_utils.print')
+@patch('bq_utils.pandas_gbq.read_gbq')
+def test_read_from_bigquery_pandas_gbq_error_handling(mock_read_gbq, mock_print, mock_st):
+    """Test error handling when pandas_gbq raises an exception"""
+    error_msg = "Authentication failed"
+    mock_read_gbq.side_effect = Exception(error_msg)
+    
+    fhrsid_list = ['123']
+    project_id = 'test-project'
+    dataset_id = 'test-dataset'
+    table_id = 'test-table'
+    
+    with pytest.raises(Exception) as exc_info:
+        read_from_bigquery_pandas_gbq(fhrsid_list, project_id, dataset_id, table_id)
+    
+    # Check that error was logged
+    expected_error_msg = f"Error reading from BigQuery using pandas_gbq for FHRSIDs: 123 from table {project_id}.{dataset_id}.{table_id}: {error_msg}"
+    mock_print.assert_any_call(expected_error_msg)
+    mock_st.error.assert_called_once_with(expected_error_msg)

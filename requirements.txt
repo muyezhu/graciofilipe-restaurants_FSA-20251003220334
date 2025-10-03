@@ -1,6 +1,7 @@
 streamlit
 requests
 pandas
+pandas-gbq
 google-cloud-storage
 google-cloud-bigquery
 pytest
