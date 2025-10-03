@@ -300,8 +300,11 @@ def _write_data_to_bigquery(master_restaurant_data: List[Dict[str, Any]], bq_ful
             return
 
         # Define schema based on available columns
+        if 'FHRSID' in df_to_load.columns:
+            df_to_load['FHRSID'] = pd.to_numeric(df_to_load['FHRSID'], errors='coerce').astype('Int64')
+
         bq_schema_all_possible = [
-            bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
+            bigquery.SchemaField(sanitize_column_name('FHRSID'), 'INTEGER'),
             bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING'),
