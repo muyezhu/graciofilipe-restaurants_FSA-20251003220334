@@ -237,3 +237,150 @@ def update_manual_review(fhrsid_list: List[str], manual_review_value: str, proje
         # Also print to console for backend logging
         print(f"Error updating manual_review for FHRSIDs: {', '.join(fhrsid_list)}: {e}")
         return False
+
+def read_master_data_from_bigquery(project_id: str, dataset_id: str, table_id: str) -> pd.DataFrame:
+    """
+    Reads all master restaurant data from a BigQuery table.
+    
+    Args:
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+    
+    Returns:
+        A Pandas DataFrame containing all the master restaurant data.
+        Returns an empty DataFrame if no data is found or an error occurs.
+    """
+    table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
+    query = f"SELECT * FROM `{table_ref_str}`"
+    
+    print(f"Reading master data from BigQuery table: {table_ref_str}")
+    
+    try:
+        df = pandas_gbq.read_gbq(
+            query,
+            project_id=project_id
+        )
+        
+        if df.empty:
+            print(f"Master data table {table_ref_str} is empty")
+            st.info(f"Master data table {table_ref_str} is empty. Starting with no existing restaurants.")
+        else:
+            print(f"Successfully loaded {len(df)} records from master data table")
+            st.success(f"Successfully loaded {len(df)} restaurant records from BigQuery master table.")
+        
+        return df
+    except Exception as e:
+        error_msg = f"Error reading master data from BigQuery table {table_ref_str}: {e}"
+        print(error_msg)
+        st.error(error_msg)
+        return pd.DataFrame()
+
+def upsert_master_data_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_id: str, columns_to_select: List[str], bq_schema: List[bigquery.SchemaField]) -> bool:
+    """
+    Upserts master restaurant data to a BigQuery table using MERGE.
+    This will update existing records and insert new ones based on FHRSID.
+    
+    Args:
+        df: The DataFrame containing the master restaurant data to upsert.
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+        columns_to_select: A list of column names to select from the DataFrame.
+        bq_schema: A list of bigquery.SchemaField objects for the BigQuery table.
+    
+    Returns:
+        True if the upsert operation was successful, False otherwise.
+    """
+    # First, write the data to a temporary table
+    temp_table_id = f"{table_id}_temp_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}"
+    
+    # Use the existing write_to_bigquery function to write to temp table
+    success = write_to_bigquery(df, project_id, dataset_id, temp_table_id, columns_to_select, bq_schema)
+    
+    if not success:
+        st.error(f"Failed to write data to temporary table {temp_table_id}")
+        return False
+    
+    client = bigquery.Client(project=project_id)
+    
+    # Create the main table if it doesn't exist
+    main_table_ref = f"{project_id}.{dataset_id}.{table_id}"
+    temp_table_ref = f"{project_id}.{dataset_id}.{temp_table_id}"
+    
+    try:
+        # Check if main table exists, create if not
+        client.get_table(main_table_ref)
+    except Exception:
+        # Table doesn't exist, rename temp table to main table
+        try:
+            query = f"""
+                CREATE TABLE `{main_table_ref}` AS
+                SELECT * FROM `{temp_table_ref}`
+            """
+            query_job = client.query(query)
+            query_job.result()
+            
+            # Drop temp table
+            client.delete_table(temp_table_ref)
+            
+            st.success(f"Created new master data table {main_table_ref} with {len(df)} records.")
+            return True
+        except Exception as e:
+            st.error(f"Error creating master table from temp table: {e}")
+            # Try to clean up temp table
+            try:
+                client.delete_table(temp_table_ref)
+            except:
+                pass
+            return False
+    
+    # Main table exists, perform MERGE
+    try:
+        # Get sanitized column names
+        original_columns = df[columns_to_select].columns.tolist()
+        sanitized_columns = [sanitize_column_name(col) for col in original_columns]
+        
+        # Build the UPDATE SET clause dynamically
+        update_clauses = []
+        for col in sanitized_columns:
+            if col != 'fhrsid':  # Don't update the join key
+                update_clauses.append(f"target.{col} = source.{col}")
+        update_set_clause = ",\n            ".join(update_clauses)
+        
+        # Build the INSERT columns and values
+        insert_columns = ", ".join(sanitized_columns)
+        insert_values = ", ".join([f"source.{col}" for col in sanitized_columns])
+        
+        merge_query = f"""
+        MERGE `{main_table_ref}` AS target
+        USING `{temp_table_ref}` AS source
+        ON target.fhrsid = source.fhrsid
+        WHEN MATCHED THEN
+            UPDATE SET
+            {update_set_clause}
+        WHEN NOT MATCHED THEN
+            INSERT ({insert_columns})
+            VALUES ({insert_values})
+        """
+        
+        query_job = client.query(merge_query)
+        result = query_job.result()
+        
+        # Get statistics about the merge
+        num_inserted = result.num_dml_affected_rows if hasattr(result, 'num_dml_affected_rows') else 0
+        
+        # Clean up temp table
+        client.delete_table(temp_table_ref)
+        
+        st.success(f"Successfully upserted master data to BigQuery table {main_table_ref}. Total records processed: {len(df)}")
+        return True
+        
+    except Exception as e:
+        st.error(f"Error performing MERGE operation: {e}")
+        # Try to clean up temp table
+        try:
+            client.delete_table(temp_table_ref)
+        except:
+            pass
+        return False

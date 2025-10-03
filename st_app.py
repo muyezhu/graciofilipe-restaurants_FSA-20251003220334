@@ -17,9 +17,17 @@ from bq_utils import (
     read_from_bigquery,
     update_manual_review,
     BigQueryExecutionError,  # Added import
-    DataFrameConversionError # Added import
+    DataFrameConversionError, # Added import
+    read_master_data_from_bigquery,
+    upsert_master_data_to_bigquery
 )
-from data_processing import load_json_from_local_file_path, load_master_data, process_and_update_master_data
+from data_processing import (
+    load_json_from_local_file_path, 
+    load_master_data, 
+    process_and_update_master_data,
+    load_master_data_from_bigquery,
+    process_and_update_master_data_with_df
+)
 from gcs_utils import load_json_from_gcs, upload_to_gcs
 
 def display_data(data_to_display: List[Dict[str, Any]]):
@@ -255,6 +263,43 @@ def _handle_gcs_uploads(api_data: Dict[str, Any], master_restaurant_data: List[D
             st.success(f"Successfully uploaded master restaurant data to {gcs_master_output_uri_str}")
         # upload_to_gcs internally handles and logs errors if upload fails
 
+def _get_bq_columns_and_schema():
+    """
+    Returns the standard columns and schema for BigQuery restaurant tables.
+    """
+    columns_to_select = [
+        'FHRSID', 'BusinessName','AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
+        'RatingValue', 'RatingKey', 'RatingDate', 'LocalAuthorityName',
+        'Scores.Hygiene', 'Scores.Structural',
+        'Scores.ConfidenceInManagement', 'SchemeType', 'NewRatingPending',
+        'Geocode.Latitude', 'Geocode.Longitude', 'first_seen', 'manual_review', 'gemini_insights'
+    ]
+    
+    bq_schema = [
+        bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER'),
+        bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('SchemeType'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'),
+        bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'),
+        bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),
+        bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
+        bigquery.SchemaField("manual_review", "STRING", mode="NULLABLE"),
+        bigquery.SchemaField(sanitize_column_name('gemini_insights'), 'STRING', mode='NULLABLE')
+    ]
+    
+    return columns_to_select, bq_schema
+
 def _write_data_to_bigquery(master_restaurant_data: List[Dict[str, Any]], bq_full_path_str: str):
     """
     Prepares and writes master restaurant data to BigQuery.
@@ -284,43 +329,17 @@ def _write_data_to_bigquery(master_restaurant_data: List[Dict[str, Any]], bq_ful
         project_id, dataset_id, table_id = path_parts
 
         st.info(f"Attempting to write to BigQuery table: {bq_full_path_str}")
-        columns_to_select = [
-            'FHRSID', 'BusinessName','AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
-            'RatingValue', 'RatingKey', 'RatingDate', 'LocalAuthorityName',
-            'Scores.Hygiene', 'Scores.Structural',
-            'Scores.ConfidenceInManagement', 'SchemeType', 'NewRatingPending',
-            'Geocode.Latitude', 'Geocode.Longitude', 'first_seen', 'manual_review', 'gemini_insights'
-        ]
+        
+        # Get standard columns and schema
+        columns_to_select, bq_schema_all_possible = _get_bq_columns_and_schema()
+        
         # Filter columns_to_select to only those present in df_to_load
         columns_to_select = [col for col in columns_to_select if col in df_to_load.columns]
         if not columns_to_select:
             st.warning("No relevant columns found in the data for BigQuery. Skipping BigQuery write.")
             return
 
-        # Define schema based on available columns
-        bq_schema_all_possible = [
-            bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER'), # Will be converted
-            bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'STRING'), # Assuming string, adjust if numeric
-            bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'STRING'), # Assuming string
-            bigquery.SchemaField(sanitize_column_name('SchemeType'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'), # Assuming boolean, adjust if string
-            bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'),
-            bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),
-            bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
-            bigquery.SchemaField("manual_review", "STRING", mode="NULLABLE"),
-            bigquery.SchemaField(sanitize_column_name('gemini_insights'), 'STRING', mode='NULLABLE')
-        ]
-
+        # Filter schema to match available columns
         sanitized_columns_present_in_df = {sanitize_column_name(col) for col in columns_to_select}
         bq_schema = [field for field in bq_schema_all_possible if field.name in sanitized_columns_present_in_df]
 
@@ -343,13 +362,22 @@ def handle_fetch_data_action(
     coordinate_pairs_str: str,
     max_results: int,
     gcs_destination_uri_str: str,
-    master_list_uri_str: str,
+    master_bq_table_str: str,
     gcs_master_output_uri_str: str,
     bq_full_path_str: str
 ) -> List[Dict[str, Any]]:
     """
     Handles the core logic of fetching, processing, and saving data
     when the 'Fetch Data' button is clicked, using helper functions.
+    Now uses BigQuery as the master data source instead of GCS JSON.
+    
+    Args:
+        coordinate_pairs_str: Coordinate pairs for API fetching
+        max_results: Maximum results per API call
+        gcs_destination_uri_str: GCS destination for API scan results
+        master_bq_table_str: BigQuery table path for master data (project.dataset.table)
+        gcs_master_output_uri_str: Optional GCS output for master data backup
+        bq_full_path_str: BigQuery table path for detailed data (can be same as master)
     """
     # 1. Parse and validate coordinates
     valid_coords = _parse_coordinates(coordinate_pairs_str)
@@ -367,27 +395,88 @@ def handle_fetch_data_action(
     # Prepare combined API data structure (as expected by downstream functions)
     combined_api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': all_api_establishments}}}
 
-    # 3. Load master data
-    if master_list_uri_str.startswith("gs://"):
-        load_function = load_json_from_gcs
+    # 3. Load master data from BigQuery
+    master_restaurant_data = []
+    master_df = pd.DataFrame()
+    
+    if master_bq_table_str:
+        # Parse BigQuery table path
+        parts = master_bq_table_str.split('.')
+        if len(parts) == 3:
+            project_id, dataset_id, table_id = parts
+            # Load from BigQuery as DataFrame
+            master_df = read_master_data_from_bigquery(project_id, dataset_id, table_id)
+            if not master_df.empty:
+                master_restaurant_data = master_df.to_dict('records')
+        else:
+            st.warning(f"Invalid BigQuery master table path format: {master_bq_table_str}. Expected format: project.dataset.table")
+            st.info("Starting with empty master restaurant data.")
     else:
-        load_function = load_json_from_local_file_path
-    master_restaurant_data = load_master_data(master_list_uri_str, load_function)
+        st.info("No master BigQuery table provided. Starting with empty master restaurant data.")
 
     # 4. Process API data with master data
-    master_restaurant_data, _ = process_and_update_master_data(master_restaurant_data, combined_api_data)
+    if not master_df.empty:
+        # Use DataFrame-based processing
+        master_df, new_count = process_and_update_master_data_with_df(master_df, combined_api_data)
+        master_restaurant_data = master_df.to_dict('records')
+    else:
+        # Use list-based processing for empty master data
+        master_restaurant_data, new_count = process_and_update_master_data(master_restaurant_data, combined_api_data)
+        if master_restaurant_data:
+            master_df = pd.json_normalize(master_restaurant_data, sep='.')
 
-    # 5. Handle GCS Uploads
+    # 5. Handle GCS Uploads (optional - for backward compatibility)
     _handle_gcs_uploads(combined_api_data, master_restaurant_data, gcs_destination_uri_str, gcs_master_output_uri_str)
 
     # 6. Display data
     display_data(master_restaurant_data)
 
-    # 7. Write data to BigQuery (conditionally, based on api_data having results)
-    if all_api_establishments: # Check if any data was fetched to justify writing
-        _write_data_to_bigquery(master_restaurant_data, bq_full_path_str)
+    # 7. Write/Update data to BigQuery master table
+    if all_api_establishments and not master_df.empty:
+        # Update the master table with upsert
+        if master_bq_table_str:
+            parts = master_bq_table_str.split('.')
+            if len(parts) == 3:
+                project_id, dataset_id, table_id = parts
+                
+                # Get columns and schema
+                columns_to_select, bq_schema = _get_bq_columns_and_schema()
+                
+                # Filter columns to those present in df
+                columns_to_select = [col for col in columns_to_select if col in master_df.columns]
+                
+                # Filter schema to match available columns
+                sanitized_columns_present = {sanitize_column_name(col) for col in columns_to_select}
+                bq_schema = [field for field in bq_schema if field.name in sanitized_columns_present]
+                
+                # Prepare data types
+                if 'first_seen' in master_df.columns:
+                    master_df['first_seen'] = pd.to_datetime(master_df['first_seen'], errors='coerce')
+                
+                if 'Scores.Hygiene' in master_df.columns:
+                    master_df['Scores.Hygiene'] = pd.to_numeric(master_df['Scores.Hygiene'], errors='coerce').astype('Int64')
+                
+                # Upsert to master table
+                success = upsert_master_data_to_bigquery(
+                    master_df, 
+                    project_id, 
+                    dataset_id, 
+                    table_id,
+                    columns_to_select,
+                    bq_schema
+                )
+                
+                if not success:
+                    st.error(f"Failed to update master table {master_bq_table_str}")
+        
+        # Also write to the detailed table if specified and different from master
+        if bq_full_path_str and bq_full_path_str != master_bq_table_str:
+            _write_data_to_bigquery(master_restaurant_data, bq_full_path_str)
     else:
-        st.info("No new API data was fetched, so skipping BigQuery write.") # Should be caught earlier, but as a safeguard
+        if not all_api_establishments:
+            st.info("No new API data was fetched, so skipping BigQuery write.")
+        else:
+            st.info("Master data is empty after processing, skipping BigQuery write.")
 
     return master_restaurant_data
 
@@ -416,16 +505,16 @@ def main_ui():
         # These _ui variables are used to distinguish from the parameters of handle_fetch_data_action
         max_results_input_ui = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
         gcs_destination_uri_ui = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
-        master_list_uri_ui = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
-        gcs_master_dictionary_output_uri_ui = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
-        bq_full_path_ui = st.text_input("Enter BigQuery Table Path (project.dataset.table)")
+        master_bq_table_ui = st.text_input("Enter Master BigQuery Table Path (project.dataset.table) - This is the source/destination for master data")
+        gcs_master_dictionary_output_uri_ui = st.text_input("Enter GCS URI for Master Restaurant Data Backup (optional) (e.g., gs://bucket-name/path/filename.json)")
+        bq_full_path_ui = st.text_input("Enter Detailed BigQuery Table Path (optional, can be same as master) (project.dataset.table)")
 
         if st.button("Fetch Data"):
             handle_fetch_data_action(
                 coordinate_pairs_str=coordinate_pairs_input,
                 max_results=max_results_input_ui,
                 gcs_destination_uri_str=gcs_destination_uri_ui,
-                master_list_uri_str=master_list_uri_ui,
+                master_bq_table_str=master_bq_table_ui,
                 gcs_master_output_uri_str=gcs_master_dictionary_output_uri_ui,
                 bq_full_path_str=bq_full_path_ui
             )
