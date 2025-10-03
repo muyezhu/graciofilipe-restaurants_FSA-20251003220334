@@ -174,6 +174,36 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 
         mock_st.success.assert_called_once_with("Processed API response. Identified 2 new restaurant records to be added.")
 
+    @patch('data_processing.datetime')
+    @patch('data_processing.st')
+    def test_master_data_with_sanitized_fhrsid_keys(self, mock_st, mock_datetime):
+        mock_datetime.now.return_value.strftime.return_value = "2024-01-01"
+
+        # Simulate master data loaded from BigQuery where column names are sanitized (lowercase).
+        master_data = [
+            {'fhrsid': 1, 'BusinessName': 'Existing Lowercase'},
+            {'FHRSID': '2', 'BusinessName': 'Existing Uppercase'},
+        ]
+
+        api_data = {
+            'FHRSEstablishment': {
+                'EstablishmentCollection': {
+                    'EstablishmentDetail': [
+                        {'FHRSID': 1, 'BusinessName': 'Duplicate Lowercase'},
+                        {'FHRSID': '2', 'BusinessName': 'Duplicate Uppercase'},
+                        {'FHRSID': '3', 'BusinessName': 'Brand New'},
+                    ]
+                }
+            }
+        }
+
+        new_restaurants = process_and_update_master_data(master_data, api_data)
+
+        self.assertEqual(len(new_restaurants), 1)
+        self.assertEqual(new_restaurants[0]['FHRSID'], '3')
+        self.assertEqual(new_restaurants[0]['first_seen'], "2024-01-01")
+        mock_st.success.assert_called_once_with("Processed API response. Identified 1 new restaurant records to be added.")
+
     @patch('data_processing.st')
     def test_empty_master_data_all_api_items_are_new(self, mock_st):
         master_data = []

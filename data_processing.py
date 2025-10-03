@@ -88,8 +88,21 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
     elif not api_establishments: 
          st.info("API response contained no establishments in 'EstablishmentDetail'.")
 
-    # Ensure FHRSIDs in existing_fhrsid_set are strings
-    existing_fhrsid_set = {str(est['FHRSID']) for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
+    # Ensure FHRSIDs in existing_fhrsid_set are strings.
+    # BigQuery tables created via write_to_bigquery/append_to_bigquery use sanitized
+    # lowercase column names (e.g., "fhrsid"), while API payloads use the original
+    # mixed-case "FHRSID" key. When we load existing rows from BigQuery, the
+    # resulting dictionaries therefore contain the lowercase key. To avoid missing
+    # matches (and inserting duplicates) we normalise by looking for either key and
+    # casting the value to string.
+    existing_fhrsid_set = set()
+    for est in master_data:
+        if not isinstance(est, dict):
+            continue
+
+        existing_fhrsid_value = est.get('FHRSID', est.get('fhrsid'))
+        if existing_fhrsid_value is not None:
+            existing_fhrsid_set.add(str(existing_fhrsid_value))
     today_date = datetime.now().strftime("%Y-%m-%d")
     newly_added_restaurants: List[Dict[str, Any]] = []
 
