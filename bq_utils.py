@@ -301,6 +301,38 @@ def update_manual_review(fhrsid_list: List[str], manual_review_value: str, proje
         print(f"Error updating manual_review for FHRSIDs: {', '.join(fhrsid_list_str)}: {e}")
         return False
 
+def fetch_existing_fhrsids(project_id: str, dataset_id: str, table_id: str) -> List[str]:
+    """
+    Fetches all existing FHRSIDs from a BigQuery table.
+    
+    Args:
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+    
+    Returns:
+        A list of FHRSIDs (as strings) that exist in the table.
+        Returns an empty list if the table is empty or if an error occurs.
+    """
+    table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
+    query = f"SELECT DISTINCT fhrsid FROM `{table_ref_str}`"
+    print(f"Fetching existing FHRSIDs from BigQuery table: {table_ref_str}")
+    
+    try:
+        df = pandas_gbq.read_gbq(query, project_id=project_id)
+        if df is not None and not df.empty:
+            # Convert all FHRSIDs to strings for consistent comparison
+            fhrsid_list = df['fhrsid'].astype(str).tolist()
+            print(f"Found {len(fhrsid_list)} existing FHRSIDs in BigQuery table")
+            return fhrsid_list
+        else:
+            print(f"No existing FHRSIDs found in BigQuery table {table_ref_str}")
+            return []
+    except Exception as e:
+        print(f"Error fetching existing FHRSIDs from BigQuery table {table_ref_str}: {e}")
+        # Return empty list on error to allow processing to continue
+        return []
+
 def append_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_id: str, bq_schema: List[bigquery.SchemaField]) -> bool:
     """
     Appends a Pandas DataFrame to an existing BigQuery table.

@@ -18,6 +18,7 @@ from bq_utils import (
     update_manual_review,
     load_all_data_from_bq, # Added import
     append_to_bigquery, # Added for new flow
+    fetch_existing_fhrsids, # Added for fetching existing FHRSIDs
     BigQueryExecutionError,  # Added import
     DataFrameConversionError # Added import
 )
@@ -331,35 +332,21 @@ def _append_new_data_to_bigquery(new_restaurants: List[Dict[str, Any]], project_
     st.info(f"Preparing {len(new_restaurants)} new records for BigQuery append...")
     df_new_restaurants = pd.json_normalize(new_restaurants)
 
-    # Define comprehensive schema for append operation
-    # Ensures all expected columns from new_restaurants are included and correctly typed.
+    # Define schema for append operation based on ORIGINAL_COLUMNS_TO_KEEP
+    # Only includes columns that we're actually keeping from the API data
     bq_schema_for_append = [
-        bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'), # FHRSID is typically integer
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityBusinessID'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
         bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('BusinessType'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('BusinessTypeID'), 'INTEGER'),
-        bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING', mode='NULLABLE'),
         bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING', mode='NULLABLE'),
         bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('AddressLine4'), 'STRING', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'), # Can be "Pass", "Exempt", or number
-        bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'), # Or DATE if time component is not important
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityCode'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityWebSite'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityEmailAddress'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('SchemeType'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'), # Handled by append_to_bigquery
-        bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),  # Handled by append_to_bigquery
-        bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'), # Handled by append_to_bigquery
+        bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING', mode='NULLABLE'),
+        bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING', mode='NULLABLE'),
+        bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING', mode='NULLABLE'),
+        bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN', mode='NULLABLE'),
         bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
-        bigquery.SchemaField(sanitize_column_name('manual_review'), 'STRING')
+        bigquery.SchemaField(sanitize_column_name('manual_review'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('gemini_insights'), 'STRING', mode='NULLABLE')
     ]
 
     # Sanitize DataFrame column names to match BQ schema conventions
@@ -386,57 +373,17 @@ def _append_new_data_to_bigquery(new_restaurants: List[Dict[str, Any]], project_
         st.warning(f"Column '{s_first_seen}' (expected for first_seen date) not found in new restaurants DataFrame. It will be skipped for BQ append.")
 
 
-    s_rating_date = sanitize_column_name('RatingDate')
-    if s_rating_date in df_new_restaurants.columns:
-        # Ensure the column is treated as string.
-        # If it was parsed as datetime, convert to ISO string.
-        # If it's already string, this should be mostly idempotent.
-        # If it's None/NaT, it should become None.
-        def stringify_date(x):
-            if pd.isna(x):
-                return None
-            if isinstance(x, str):
-                return x
-            try:
-                # Attempt to format if it's a datetime-like object
-                return pd.Timestamp(x).strftime('%Y-%m-%d')
-            except ValueError:
-                # If conversion to Timestamp fails, just convert to string
-                return str(x)
-
-        df_new_restaurants[s_rating_date] = df_new_restaurants[s_rating_date].apply(stringify_date)
-        # Ensure the final dtype is object (which Pandas uses for strings) to be safe.
-        df_new_restaurants[s_rating_date] = df_new_restaurants[s_rating_date].astype('object')
-    else:
-        st.warning(f"Column '{s_rating_date}' (expected for RatingDate) not found. It will be skipped for BQ append.")
-
-
-    score_cols_original = ['Scores.Hygiene', 'Scores.Structural', 'Scores.ConfidenceInManagement']
-    for orig_col_name in score_cols_original:
-        s_col_name = sanitize_column_name(orig_col_name)
-        if s_col_name in df_new_restaurants.columns:
-            df_new_restaurants[s_col_name] = pd.to_numeric(df_new_restaurants[s_col_name], errors='coerce').astype('Int64') # Use Int64 for nullable integers
-        else:
-            # It's possible scores are not present for all records, so this might not be a warning if optional
-            print(f"Info: Score column '{s_col_name}' not found in new restaurants DataFrame. Will be skipped if not in schema or be Null.")
-
     # Ensure FHRSID is string
     s_fhrsid = sanitize_column_name('FHRSID')
     if s_fhrsid in df_new_restaurants.columns:
         # Convert all values in the column to string, including None or NA
         df_new_restaurants[s_fhrsid] = df_new_restaurants[s_fhrsid].astype(str)
 
-    s_business_type_id = sanitize_column_name('BusinessTypeID')
-    if s_business_type_id in df_new_restaurants.columns:
-        df_new_restaurants[s_business_type_id] = pd.to_numeric(df_new_restaurants[s_business_type_id], errors='coerce').astype('Int64')
-
-    s_lon = sanitize_column_name('Geocode.Longitude')
-    if s_lon in df_new_restaurants.columns:
-        df_new_restaurants[s_lon] = pd.to_numeric(df_new_restaurants[s_lon], errors='coerce')
-
-    s_lat = sanitize_column_name('Geocode.Latitude')
-    if s_lat in df_new_restaurants.columns:
-        df_new_restaurants[s_lat] = pd.to_numeric(df_new_restaurants[s_lat], errors='coerce')
+    # Handle NewRatingPending boolean conversion
+    s_new_rating_pending = sanitize_column_name('NewRatingPending')
+    if s_new_rating_pending in df_new_restaurants.columns:
+        mapping = {'true': True, 'false': False, 'TRUE': True, 'FALSE': False}
+        df_new_restaurants[s_new_rating_pending] = df_new_restaurants[s_new_rating_pending].astype(str).str.lower().map(mapping).astype('boolean')
 
     # Reorder df_new_restaurants columns to match schema order and select only schema columns
     # This is important because append_to_bigquery itself will select based on schema, but good practice.
@@ -509,25 +456,65 @@ def handle_fetch_data_action(
     # Prepare combined API data structure (as expected by downstream functions)
     combined_api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': all_api_establishments}}}
 
-    # 3. Load master data
-    master_restaurant_data = [] # Initialize as empty list
-    # Validation and parsing of project_id_master_val, dataset_id_master_val, table_id_master_val
-    # from bq_full_path_str has already been done before API calls.
+    # 3. Fetch existing FHRSIDs from BigQuery
+    st.info(f"Fetching existing FHRSIDs from BigQuery table: {bq_full_path_str}")
+    existing_fhrsids = fetch_existing_fhrsids(
+        project_id=project_id_master_val,
+        dataset_id=dataset_id_master_val,
+        table_id=table_id_master_val
+    )
+    
+    # Convert existing FHRSIDs to a set for efficient lookup
+    existing_fhrsid_set = set(existing_fhrsids)
+    st.info(f"Found {len(existing_fhrsid_set)} existing FHRSIDs in BigQuery")
 
-    # 3a. Load master data using load_master_data and passing load_all_data_from_bq
+    # 4. Process API data to find new restaurants that don't exist in BigQuery
+    # Filter out establishments that already exist in BigQuery
+    new_establishments = []
+    duplicate_count = 0
+    today_date = datetime.now().strftime("%Y-%m-%d")
+    
+    for establishment in all_api_establishments:
+        if isinstance(establishment, dict) and 'FHRSID' in establishment:
+            fhrsid_str = str(establishment['FHRSID'])
+            
+            if fhrsid_str not in existing_fhrsid_set:
+                # This is a new establishment
+                establishment['FHRSID'] = fhrsid_str  # Ensure it's stored as string
+                establishment['first_seen'] = today_date
+                establishment['manual_review'] = "not reviewed"
+                
+                # Filter to keep only the columns we need (from ORIGINAL_COLUMNS_TO_KEEP)
+                from bq_utils import ORIGINAL_COLUMNS_TO_KEEP
+                processed_establishment = {}
+                for key in ORIGINAL_COLUMNS_TO_KEEP:
+                    if key in establishment:
+                        processed_establishment[key] = establishment[key]
+                    else:
+                        processed_establishment[key] = None  # Set to None if key is missing
+                
+                new_establishments.append(processed_establishment)
+            else:
+                duplicate_count += 1
+    
+    if duplicate_count > 0:
+        st.info(f"Skipped {duplicate_count} establishments that already exist in BigQuery")
+    
+    if new_establishments:
+        st.success(f"Identified {len(new_establishments)} new establishments to add to BigQuery")
+    else:
+        st.info("No new establishments found. All fetched establishments already exist in BigQuery")
+    
+    # Use new_establishments instead of calling process_and_update_master_data
+    new_restaurants = new_establishments
+    
+    # For backward compatibility, also load master data for display
     master_restaurant_data = load_master_data(
         project_id=project_id_master_val,
         dataset_id=dataset_id_master_val,
         table_id=table_id_master_val,
-        load_bq_func=load_all_data_from_bq # Pass the actual function
+        load_bq_func=load_all_data_from_bq
     )
-    # load_master_data handles logging and returns [] on error or if empty.
-
-    # 4. Process API data with master data to find new restaurants
-    # master_restaurant_data (from BQ) is used to check for existing FHRSIDs.
-    # new_restaurants will be a list of dicts for new items.
-    new_restaurants = process_and_update_master_data(master_restaurant_data, combined_api_data)
-    # process_and_update_master_data handles its own logging for new records identified.
 
     # 5. Append new restaurants to BigQuery
     # The bq_full_path_str is for the same master table, which we are appending to.
