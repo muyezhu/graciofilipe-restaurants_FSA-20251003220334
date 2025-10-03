@@ -123,21 +123,20 @@ class TestWriteToBigQuery(unittest.TestCase):
         mock_st.success.assert_called_once() 
         mock_st.error.assert_not_called()
 
-    # Patches updated to reflect new module locations for the mocked functions
-    @patch('st_app.st') # For st calls directly within handle_fetch_data_action
-    @patch('st_app.time') # For time.sleep directly within handle_fetch_data_action
-    @patch('bq_utils.write_to_bigquery') # Mocked function now in bq_utils
-    @patch('gcs_utils.upload_to_gcs') # Mocked function now in gcs_utils
-    @patch('data_processing.load_master_data') # Mocked function now in data_processing
-    @patch('api_client.fetch_api_data') # Mocked function now in api_client
+    @patch('st_app.fetch_api_data')
+    @patch('st_app.load_master_data')
+    @patch('st_app.upload_to_gcs')
+    @patch('st_app.write_to_bigquery')
+    @patch('st_app.time')
+    @patch('st_app.st')
     def test_handle_fetch_data_action_rating_date_conversion(
         self,
-        mock_fetch_api_data,
-        mock_load_master_data,
-        mock_upload_to_gcs,
+        mock_st,
+        mock_time,
         mock_write_to_bigquery,
-        mock_st, # Renamed to mock_st for clarity, matches the decorator name
-        mock_time
+        mock_upload_to_gcs,
+        mock_load_master_data,
+        mock_fetch_api_data
     ):
         # 1. Configure mocks
         # Define two different API responses for two calls
@@ -145,10 +144,10 @@ class TestWriteToBigQuery(unittest.TestCase):
             'FHRSEstablishment': {
                 'EstablishmentCollection': {
                     'EstablishmentDetail': [{
-                        'FHRSID': '123', 'BusinessName': 'Test Cafe 1', 
+                        'FHRSID': '123', 'BusinessName': 'Test Cafe 1',
                         'RatingDate': '2023-01-16T00:00:00', 'PostCode': 'AB1 2CD',
                         'LocalAuthorityName': 'Test Authority 1', 'AddressLine1': '1 Test Street',
-                        'RatingValue': '5', 'Scores.Hygiene': 5, 
+                        'RatingValue': '5', 'Scores.Hygiene': 5,
                         'Geocode.Longitude': '0.1', 'Geocode.Latitude': '51.1'
                     }]
                 }
@@ -213,9 +212,8 @@ class TestWriteToBigQuery(unittest.TestCase):
         self.assertTrue('RatingDate' in df_passed_to_bq.columns)
         self.assertTrue(pd.api.types.is_string_dtype(df_passed_to_bq['RatingDate']) or pd.api.types.is_object_dtype(df_passed_to_bq['RatingDate']), "RatingDate column should have string or object dtype")
         
-        self.assertTrue('first_seen' in df_passed_to_bq.columns) 
-        self.assertTrue(pd.api.types.is_string_dtype(df_passed_to_bq['first_seen']) or \
-                        pd.api.types.is_object_dtype(df_passed_to_bq['first_seen']))
+        self.assertTrue('first_seen' in df_passed_to_bq.columns)
+        self.assertTrue(pd.api.types.is_datetime64_any_dtype(df_passed_to_bq['first_seen']), "The 'first_seen' column should be of datetime dtype")
 
         # Assertions for "manual_review"
         self.assertIn("manual_review", columns_selected_for_bq)
