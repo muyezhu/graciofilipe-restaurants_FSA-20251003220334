@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 from google.cloud import bigquery
+from pandas_gbq import read_gbq
+from pandas_gbq.gbq import GenericGBQException
 from typing import List, Optional
 import re
 
@@ -110,52 +112,65 @@ def read_from_bigquery(fhrsid_list: List[str], project_id: str, dataset_id: str,
         A Pandas DataFrame containing the data for the FHRSID, or None if no data is found or an error occurs.
     """
     table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
-    client = bigquery.Client(project=project_id)
-    query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid IN UNNEST(@fhrsid_list)"
-    job_config = bigquery.QueryJobConfig(
-        query_parameters=[bigquery.ArrayQueryParameter("fhrsid_list", "STRING", fhrsid_list)]
+    fhrsid_list = [str(fhrsid).strip() for fhrsid in fhrsid_list if str(fhrsid).strip()]
+
+    if not fhrsid_list:
+        raise ValueError("fhrsid_list must contain at least one non-empty FHRSID")
+
+    query = (
+        f"SELECT * FROM `{table_ref_str}` "
+        "WHERE fhrsid IN UNNEST(@fhrsid_list)"
     )
 
+    configuration = {
+        "query": {
+            "useLegacySql": False,
+            "parameterMode": "NAMED",
+            "queryParameters": [
+                {
+                    "name": "fhrsid_list",
+                    "parameterType": {
+                        "type": "ARRAY",
+                        "arrayType": {"type": "STRING"},
+                    },
+                    "parameterValue": {
+                        "arrayValues": [{"value": fhrsid} for fhrsid in fhrsid_list]
+                    },
+                }
+            ],
+        }
+    }
+
     # Detailed logging before making the BigQuery call
-    print(f"Executing BigQuery query: {query}")
+    print(f"Executing BigQuery query via pandas_gbq: {query}")
     print(f"With FHRSID list: {fhrsid_list}")
     print(f"Table target: {table_ref_str}")
 
     try:
-        query_job = client.query(query, job_config=job_config)
-
-        if query_job.errors:
-            error_messages = [f"{error.get('reason', 'Unknown reason')}: {error.get('message', 'No message')}" for error in query_job.errors]
-            formatted_errors = "; ".join(error_messages)
-            error_msg = f"BigQuery job errors for FHRSIDs {', '.join(fhrsid_list)} from table {table_ref_str}: {formatted_errors}"
-            print(error_msg) # Keep existing print for logging
-            raise BigQueryExecutionError(error_msg)
-
-        try:
-            df = query_job.to_dataframe()
-        except Exception as df_conversion_error:
-            # Log error during DataFrame conversion
-            error_msg = f"Error converting query result to DataFrame for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}: {df_conversion_error}"
-            print(error_msg) # Keep existing print for logging
-            raise DataFrameConversionError(error_msg) from df_conversion_error
-
-        if df.empty:
-            print(f"Query executed successfully but returned no data for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}")
-            # Returning None for empty DataFrame is an explicit design choice here, not an error.
-            return None
-
-        return df
-    except BigQueryExecutionError: # Re-raise if it's already one of our custom types
-        raise
-    except DataFrameConversionError: # Re-raise if it's already one of our custom types
-        raise
-    except Exception as e:
-        # Using st.error for user-facing messages, print for backend/CLI
-        # Also print to console for backend logging
-        error_msg = f"An unexpected error occurred while querying BigQuery for FHRSIDs: {', '.join(fhrsid_list)} from table {table_ref_str}: {e}"
+        df = read_gbq(query, project_id=project_id, configuration=configuration)
+    except GenericGBQException as gbq_error:
+        error_msg = (
+            "Error executing pandas_gbq query for FHRSIDs "
+            f"{', '.join(fhrsid_list)} from table {table_ref_str}: {gbq_error}"
+        )
         print(error_msg)
-        # Wrap unexpected errors in BigQueryExecutionError for consistency
+        raise BigQueryExecutionError(error_msg) from gbq_error
+    except Exception as e:
+        error_msg = (
+            "An unexpected error occurred while querying BigQuery for FHRSIDs "
+            f"{', '.join(fhrsid_list)} from table {table_ref_str}: {e}"
+        )
+        print(error_msg)
         raise BigQueryExecutionError(error_msg) from e
+
+    if df.empty:
+        print(
+            "Query executed successfully but returned no data for FHRSIDs: "
+            f"{', '.join(fhrsid_list)} from table {table_ref_str}"
+        )
+        return None
+
+    return df
 
 def update_manual_review(fhrsid_list: List[str], manual_review_value: str, project_id: str, dataset_id: str, table_id: str) -> bool:
     """
