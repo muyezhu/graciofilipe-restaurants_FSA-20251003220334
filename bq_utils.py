@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 from google.cloud import bigquery
-from typing import List, Optional
+from typing import List, Optional, Sequence, Union
 import re
 
 def sanitize_column_name(column_name: str) -> str:
@@ -87,24 +87,42 @@ def write_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_
         st.error(f"Error writing data to BigQuery table {table_ref_str}: {e}")
         return False
 
-def read_from_bigquery(fhrsid: str, project_id: str, dataset_id: str, table_id: str) -> Optional[pd.DataFrame]:
+def read_from_bigquery(
+    fhrsids: Union[str, Sequence[str]],
+    project_id: str,
+    dataset_id: str,
+    table_id: str
+) -> Optional[pd.DataFrame]:
     """
-    Reads data from a BigQuery table for a specific FHRSID.
+    Reads data from a BigQuery table for one or multiple FHRSIDs.
 
     Args:
-        fhrsid: The FHRSID to filter by.
+        fhrsids: The FHRSID or FHRSIDs to filter by.
         project_id: The Google Cloud project ID.
         dataset_id: The BigQuery dataset ID.
         table_id: The BigQuery table ID.
 
     Returns:
-        A Pandas DataFrame containing the data for the FHRSID, or None if no data is found or an error occurs.
+        A Pandas DataFrame containing the data for the FHRSID(s),
+        or None if no data is found or an error occurs.
     """
     table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
     client = bigquery.Client(project=project_id)
-    query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid = @fhrsid"
+
+    if isinstance(fhrsids, str):
+        normalized_fhrsids = [fhrsids]
+    else:
+        normalized_fhrsids = list(fhrsids)
+
+    normalized_fhrsids = [fhrsid.strip() for fhrsid in normalized_fhrsids if fhrsid and fhrsid.strip()]
+
+    if not normalized_fhrsids:
+        print("No valid FHRSIDs provided for BigQuery lookup.")
+        return None
+
+    query = f"SELECT * FROM `{table_ref_str}` WHERE fhrsid IN UNNEST(@fhrsids)"
     job_config = bigquery.QueryJobConfig(
-        query_parameters=[bigquery.ScalarQueryParameter("fhrsid", "STRING", fhrsid)]
+        query_parameters=[bigquery.ArrayQueryParameter("fhrsids", "STRING", normalized_fhrsids)]
     )
 
     try:
@@ -112,10 +130,10 @@ def read_from_bigquery(fhrsid: str, project_id: str, dataset_id: str, table_id: 
         df = query_job.to_dataframe()
 
         if df.empty:
-            print(f"No data found for FHRSID {fhrsid}")
+            print(f"No data found for FHRSID(s) {', '.join(normalized_fhrsids)}")
             return None
 
         return df
     except Exception as e: # Catching generic Exception as per requirement, consider more specific exceptions like google.cloud.exceptions.NotFound
-        print(f"Error querying BigQuery for FHRSID {fhrsid}: {e}")
+        print(f"Error querying BigQuery for FHRSID(s) {', '.join(normalized_fhrsids)}: {e}")
         return None

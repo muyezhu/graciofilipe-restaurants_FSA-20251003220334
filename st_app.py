@@ -62,17 +62,17 @@ if app_mode == "Fetch API Data":
     # Create input field for coordinate pairs
     coordinate_pairs_input = st.text_area("Enter longitude,latitude pairs (one per line):")
 
-# Create an input field for max results
-max_results_input = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
+    # Create an input field for max results
+    max_results_input = st.number_input("Enter Max Results for API Call", min_value=1, max_value=5000, value=200)
 
-# Create an input field for the GCS destination folder URI
-gcs_destination_uri = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
+    # Create an input field for the GCS destination folder URI
+    gcs_destination_uri = st.text_input("Enter GCS destination folder for the scan (e.g., gs://bucket-name/scans-folder/)")
 
-# Create an input field for the master restaurant list URI
-master_list_uri = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
+    # Create an input field for the master restaurant list URI
+    master_list_uri = st.text_input("Enter Master Restaurant Data URI (JSON) (e.g., gs://bucket/file.json or /path/to/file.json)")
 
-# Create an input field for the GCS destination for the master restaurant data
-gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
+    # Create an input field for the GCS destination for the master restaurant data
+    gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Restaurant Data Output (e.g., gs://bucket-name/path/filename.json)")
 
     # Create an input field for the BigQuery full path
     bq_full_path = st.text_input("Enter BigQuery Table Path (project.dataset.table)")
@@ -91,7 +91,7 @@ gcs_master_dictionary_output_uri = st.text_input("Enter GCS URI for Master Resta
 # Conditional UI for "FHRSID Lookup" mode
 elif app_mode == "FHRSID Lookup":
     st.subheader("FHRSID Lookup")
-    fhrsid_input = st.text_input("Enter FHRSID:")
+    fhrsid_input = st.text_input("Enter FHRSID (use ':' to separate multiple IDs):")
     bq_table_lookup_input = st.text_input("Enter BigQuery Table Path for Lookup (project.dataset.table):")
 
     if st.button("Lookup FHRSID"):
@@ -103,14 +103,23 @@ elif app_mode == "FHRSID Lookup":
                 if not project_id or not dataset_id or not table_id: # Basic check for empty parts
                     st.error("Invalid BigQuery Table Path format. Each part of 'project.dataset.table' must be non-empty.")
                 else:
-                    retrieved_data = read_from_bigquery(fhrsid_input, project_id, dataset_id, table_id)
+                    fhrsids = [fhrsid.strip() for fhrsid in fhrsid_input.split(':') if fhrsid.strip()]
+                    if not fhrsids:
+                        st.error("Please provide at least one valid FHRSID.")
+                        st.stop()
+
+                    retrieved_data = read_from_bigquery(fhrsids, project_id, dataset_id, table_id)
                     if retrieved_data is not None and not retrieved_data.empty:
-                        st.success(f"Data found for FHRSID: {fhrsid_input}")
+                        formatted_ids = ', '.join(fhrsids)
+                        st.success(f"Data found for FHRSID(s): {formatted_ids}")
                         st.dataframe(retrieved_data)
                     else:
                         # read_from_bigquery prints its own messages for "No data found" or "Error querying"
                         # This message is a fallback or summary for the UI
-                        st.warning(f"No data found for FHRSID: {fhrsid_input} in {bq_table_lookup_input}, or an error occurred during lookup.")
+                        st.warning(
+                            f"No data found for FHRSID(s): {', '.join(fhrsids)} in {bq_table_lookup_input}, "
+                            "or an error occurred during lookup."
+                        )
             except ValueError:
                 st.error("Invalid BigQuery Table Path format. Expected 'project.dataset.table'.")
             except Exception as e:
@@ -154,7 +163,7 @@ def handle_fetch_data_action(
 
     for lon, lat in valid_coords:
         st.write(f"Fetching data for Longitude: {lon}, Latitude: {lat}...")
-        api_response = fetch_api_data(lon, lat, max_results_input)
+        api_response = fetch_api_data(lon, lat, max_results)
         time.sleep(4) # Pause for 4 seconds between API calls
         
         if api_response:
@@ -166,7 +175,7 @@ def handle_fetch_data_action(
             total_results_from_all_calls += num_results_this_call
             st.info(f"API call for ({lon}, {lat}) returned {num_results_this_call} establishments.")
 
-            if num_results_this_call == max_results_input:
+            if num_results_this_call == max_results:
                 st.warning(f"Warning for ({lon}, {lat}): The API returned {num_results_this_call} results, matching `max_results`. Results might be capped.")
             
             all_api_establishments.extend(establishments_list)

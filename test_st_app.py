@@ -10,7 +10,7 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 # Updated imports based on refactoring
-from bq_utils import write_to_bigquery, sanitize_column_name
+from bq_utils import write_to_bigquery, sanitize_column_name, read_from_bigquery
 from st_app import handle_fetch_data_action
 # google.cloud.bigquery is imported directly where needed (e.g., TestWriteToBigQuery uses bigquery.SchemaField)
 
@@ -279,6 +279,75 @@ class TestWriteToBigQuery(unittest.TestCase):
         self.assertTrue(pd.isna(df['first_seen'].iloc[2])) # Check for NaT for "not-a-date"
         self.assertTrue(pd.isna(df['first_seen'].iloc[3])) # Check for NaT for None
 
+
+class TestReadFromBigQuery(unittest.TestCase):
+    @patch('bq_utils.bigquery.Client') # Patched in bq_utils
+    def test_read_from_bigquery_list_of_ids(
+        self,
+        mock_bigquery_client
+    ):
+        # 1. Configure mocks
+        # Mock the client and its methods
+        mock_client_instance = mock_bigquery_client.return_value
+        mock_query_job = MagicMock() # This will be the return value of load_table_from_dataframe
+        mock_client_instance.load_table_from_dataframe.return_value = mock_query_job
+        
+        # 2. Prepare inputs
+        fhrsids = ["123", "456"]
+        project_id = "my_project"
+        dataset_id = "my_dataset"
+        table_id = "my_table"
+        
+        # 3. Call read_from_bigquery
+        read_from_bigquery(fhrsids, project_id, dataset_id, table_id)
+        
+        # 4. Assertions
+        mock_client_instance.query.assert_called_once()
+        args, kwargs = mock_client_instance.query.call_args
+        query = args[0]
+        job_config = kwargs["job_config"]
+        
+        self.assertIn("UNNEST(@fhrsids)", query)
+        
+        self.assertIsInstance(job_config, bigquery.QueryJobConfig)
+        param = job_config.query_parameters[0]
+        self.assertEqual(param.name, "fhrsids")
+        self.assertEqual(param.array_type, "STRING")
+        self.assertEqual(param.values, ["123", "456"])
+    
+    @patch('bq_utils.bigquery.Client') # Patched in bq_utils
+    def test_read_from_bigquery_single_id(
+        self,
+        mock_bigquery_client
+    ):
+        # 1. Configure mocks
+        # Mock the client and its methods
+        mock_client_instance = mock_bigquery_client.return_value
+        mock_query_job = MagicMock() # This will be the return value of load_table_from_dataframe
+        mock_client_instance.load_table_from_dataframe.return_value = mock_query_job
+        
+        # 2. Prepare inputs
+        fhrsids = "123"
+        project_id = "my_project"
+        dataset_id = "my_dataset"
+        table_id = "my_table"
+        
+        # 3. Call read_from_bigquery
+        read_from_bigquery(fhrsids, project_id, dataset_id, table_id)
+        
+        # 4. Assertions
+        mock_client_instance.query.assert_called_once()
+        args, kwargs = mock_client_instance.query.call_args
+        query = args[0]
+        job_config = kwargs["job_config"]
+        
+        self.assertIn("UNNEST(@fhrsids)", query)
+        
+        self.assertIsInstance(job_config, bigquery.QueryJobConfig)
+        param = job_config.query_parameters[0]
+        self.assertEqual(param.name, "fhrsids")
+        self.assertEqual(param.array_type, "STRING")
+        self.assertEqual(param.values, ["123"])
 
 if __name__ == '__main__':
     unittest.main()
