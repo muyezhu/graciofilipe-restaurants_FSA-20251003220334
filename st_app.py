@@ -266,11 +266,9 @@ def _write_data_to_bigquery(master_restaurant_data: List[Dict[str, Any]], bq_ful
 
         st.info(f"Attempting to write to BigQuery table: {bq_full_path_str}")
         columns_to_select = [
-            'FHRSID', 'BusinessName','AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
-            'RatingValue', 'RatingKey', 'RatingDate', 'LocalAuthorityName',
-            'Scores.Hygiene', 'Scores.Structural',
-            'Scores.ConfidenceInManagement', 'SchemeType', 'NewRatingPending',
-            'Geocode.Latitude', 'Geocode.Longitude', 'first_seen', 'manual_review', 'gemini_insights'
+            'FHRSID', 'BusinessName', 'AddressLine1', 'AddressLine2', 'AddressLine3', 'PostCode',
+            'LocalAuthorityName', 'RatingValue', 'NewRatingPending',
+            'first_seen', 'manual_review', 'gemini_insights'
         ]
         # Filter columns_to_select to only those present in df_to_load
         columns_to_select = [col for col in columns_to_select if col in df_to_load.columns]
@@ -286,30 +284,16 @@ def _write_data_to_bigquery(master_restaurant_data: List[Dict[str, Any]], bq_ful
             bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER'), # Will be converted
-            bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'STRING'), # Assuming string, adjust if numeric
-            bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'STRING'), # Assuming string
-            bigquery.SchemaField(sanitize_column_name('SchemeType'), 'STRING'),
-            bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'), # Assuming boolean, adjust if string
-            bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'),
-            bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),
+            bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'),
+            bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'),
             bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
-            bigquery.SchemaField("manual_review", "STRING", mode="NULLABLE"),
+            bigquery.SchemaField(sanitize_column_name('manual_review'), "STRING", mode="NULLABLE"),
             bigquery.SchemaField(sanitize_column_name('gemini_insights'), 'STRING', mode='NULLABLE')
         ]
 
         sanitized_columns_present_in_df = {sanitize_column_name(col) for col in columns_to_select}
         bq_schema = [field for field in bq_schema_all_possible if field.name in sanitized_columns_present_in_df]
-
-        hygiene_col = 'Scores.Hygiene'
-        if hygiene_col in df_to_load.columns:
-            # st.write(f"Attempting to convert column: {hygiene_col}") # Usually too verbose for helper
-            df_to_load[hygiene_col] = pd.to_numeric(df_to_load[hygiene_col], errors='coerce').astype('Int64')
-            # st.write(f"Conversion of {hygiene_col} complete. Dtype: {df_to_load[hygiene_col].dtype}")
 
         # Note: write_to_bigquery from bq_utils handles sanitization of df column names before writing
         write_to_bigquery(df_to_load, project_id, dataset_id, table_id, columns_to_select, bq_schema)
@@ -334,32 +318,18 @@ def _append_new_data_to_bigquery(new_restaurants: List[Dict[str, Any]], project_
     # Define comprehensive schema for append operation
     # Ensures all expected columns from new_restaurants are included and correctly typed.
     bq_schema_for_append = [
-        bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'), # FHRSID is typically integer
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityBusinessID'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('FHRSID'), 'STRING'),
         bigquery.SchemaField(sanitize_column_name('BusinessName'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('BusinessType'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('BusinessTypeID'), 'INTEGER'),
         bigquery.SchemaField(sanitize_column_name('AddressLine1'), 'STRING'),
         bigquery.SchemaField(sanitize_column_name('AddressLine2'), 'STRING', mode='NULLABLE'),
         bigquery.SchemaField(sanitize_column_name('AddressLine3'), 'STRING', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('AddressLine4'), 'STRING', mode='NULLABLE'),
         bigquery.SchemaField(sanitize_column_name('PostCode'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'), # Can be "Pass", "Exempt", or number
-        bigquery.SchemaField(sanitize_column_name('RatingKey'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('RatingDate'), 'STRING'), # Or DATE if time component is not important
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityCode'), 'STRING'),
         bigquery.SchemaField(sanitize_column_name('LocalAuthorityName'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityWebSite'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('LocalAuthorityEmailAddress'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('Scores.Hygiene'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('Scores.Structural'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('Scores.ConfidenceInManagement'), 'INTEGER', mode='NULLABLE'),
-        bigquery.SchemaField(sanitize_column_name('SchemeType'), 'STRING'),
-        bigquery.SchemaField(sanitize_column_name('Geocode.Longitude'), 'FLOAT'), # Handled by append_to_bigquery
-        bigquery.SchemaField(sanitize_column_name('Geocode.Latitude'), 'FLOAT'),  # Handled by append_to_bigquery
-        bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'), # Handled by append_to_bigquery
+        bigquery.SchemaField(sanitize_column_name('RatingValue'), 'STRING'),
+        bigquery.SchemaField(sanitize_column_name('NewRatingPending'), 'BOOLEAN'),
         bigquery.SchemaField(sanitize_column_name('first_seen'), 'DATE'),
-        bigquery.SchemaField(sanitize_column_name('manual_review'), 'STRING')
+        bigquery.SchemaField(sanitize_column_name('manual_review'), "STRING", mode="NULLABLE"),
+        bigquery.SchemaField(sanitize_column_name('gemini_insights'), 'STRING', mode='NULLABLE')
     ]
 
     # Sanitize DataFrame column names to match BQ schema conventions
@@ -385,58 +355,11 @@ def _append_new_data_to_bigquery(new_restaurants: List[Dict[str, Any]], project_
     else:
         st.warning(f"Column '{s_first_seen}' (expected for first_seen date) not found in new restaurants DataFrame. It will be skipped for BQ append.")
 
-
-    s_rating_date = sanitize_column_name('RatingDate')
-    if s_rating_date in df_new_restaurants.columns:
-        # Ensure the column is treated as string.
-        # If it was parsed as datetime, convert to ISO string.
-        # If it's already string, this should be mostly idempotent.
-        # If it's None/NaT, it should become None.
-        def stringify_date(x):
-            if pd.isna(x):
-                return None
-            if isinstance(x, str):
-                return x
-            try:
-                # Attempt to format if it's a datetime-like object
-                return pd.Timestamp(x).strftime('%Y-%m-%d')
-            except ValueError:
-                # If conversion to Timestamp fails, just convert to string
-                return str(x)
-
-        df_new_restaurants[s_rating_date] = df_new_restaurants[s_rating_date].apply(stringify_date)
-        # Ensure the final dtype is object (which Pandas uses for strings) to be safe.
-        df_new_restaurants[s_rating_date] = df_new_restaurants[s_rating_date].astype('object')
-    else:
-        st.warning(f"Column '{s_rating_date}' (expected for RatingDate) not found. It will be skipped for BQ append.")
-
-
-    score_cols_original = ['Scores.Hygiene', 'Scores.Structural', 'Scores.ConfidenceInManagement']
-    for orig_col_name in score_cols_original:
-        s_col_name = sanitize_column_name(orig_col_name)
-        if s_col_name in df_new_restaurants.columns:
-            df_new_restaurants[s_col_name] = pd.to_numeric(df_new_restaurants[s_col_name], errors='coerce').astype('Int64') # Use Int64 for nullable integers
-        else:
-            # It's possible scores are not present for all records, so this might not be a warning if optional
-            print(f"Info: Score column '{s_col_name}' not found in new restaurants DataFrame. Will be skipped if not in schema or be Null.")
-
     # Ensure FHRSID is string
     s_fhrsid = sanitize_column_name('FHRSID')
     if s_fhrsid in df_new_restaurants.columns:
         # Convert all values in the column to string, including None or NA
         df_new_restaurants[s_fhrsid] = df_new_restaurants[s_fhrsid].astype(str)
-
-    s_business_type_id = sanitize_column_name('BusinessTypeID')
-    if s_business_type_id in df_new_restaurants.columns:
-        df_new_restaurants[s_business_type_id] = pd.to_numeric(df_new_restaurants[s_business_type_id], errors='coerce').astype('Int64')
-
-    s_lon = sanitize_column_name('Geocode.Longitude')
-    if s_lon in df_new_restaurants.columns:
-        df_new_restaurants[s_lon] = pd.to_numeric(df_new_restaurants[s_lon], errors='coerce')
-
-    s_lat = sanitize_column_name('Geocode.Latitude')
-    if s_lat in df_new_restaurants.columns:
-        df_new_restaurants[s_lat] = pd.to_numeric(df_new_restaurants[s_lat], errors='coerce')
 
     # Reorder df_new_restaurants columns to match schema order and select only schema columns
     # This is important because append_to_bigquery itself will select based on schema, but good practice.

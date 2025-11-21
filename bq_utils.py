@@ -105,12 +105,6 @@ def write_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_
     # Subset the DataFrame to include only the selected columns
     df_subset = df[columns_to_select].copy() # Use .copy() to avoid SettingWithCopyWarning
 
-    # Convert Geocode columns to numeric, coercing errors to NaN
-    if 'Geocode.Latitude' in df_subset.columns:
-        df_subset['Geocode.Latitude'] = pd.to_numeric(df_subset['Geocode.Latitude'], errors='coerce')
-    if 'Geocode.Longitude' in df_subset.columns:
-        df_subset['Geocode.Longitude'] = pd.to_numeric(df_subset['Geocode.Longitude'], errors='coerce')
-
     # Sanitize column names for the subset
     original_columns = df_subset.columns.tolist()
     sanitized_columns = [sanitize_column_name(col) for col in original_columns]
@@ -315,16 +309,7 @@ def append_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table
     schema_columns = [field.name for field in bq_schema]
     df_subset = df[schema_columns].copy()
 
-    # Convert specific columns, assuming sanitized names
-    # Example sanitized names used here, adjust if actual sanitization differs
-    geocode_latitude_col = 'geocode_latitude' # Sanitized from 'Geocode.Latitude'
-    geocode_longitude_col = 'geocode_longitude' # Sanitized from 'Geocode.Longitude'
     new_rating_pending_col = 'newratingpending' # Sanitized from 'NewRatingPending'
-
-    if geocode_latitude_col in df_subset.columns:
-        df_subset[geocode_latitude_col] = pd.to_numeric(df_subset[geocode_latitude_col], errors='coerce')
-    if geocode_longitude_col in df_subset.columns:
-        df_subset[geocode_longitude_col] = pd.to_numeric(df_subset[geocode_longitude_col], errors='coerce')
 
     if new_rating_pending_col in df_subset.columns:
         # Convert 'NewRatingPending' (sanitized version) to Boolean
@@ -363,12 +348,9 @@ def append_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table
                 print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' dtype after pd.to_numeric: {df_subset[fhrsid_col_name].dtype}")
 
             elif fhrsid_bq_type == 'STRING':
-                # Convert to string if not already an object type (which pandas often uses for strings).
-                if current_type != 'object' and not pd.api.types.is_string_dtype(df_subset[fhrsid_col_name]):
-                    print(f"FHRSID_DEBUG: Converting column '{fhrsid_col_name}' to string for BQ type {fhrsid_bq_type}.")
-                    df_subset[fhrsid_col_name] = df_subset[fhrsid_col_name].astype(str)
-                else:
-                    print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' is already dtype {current_type}. Assuming string compatible for BQ STRING.")
+                # Always convert to string to ensure all values are strings
+                print(f"FHRSID_DEBUG: Converting column '{fhrsid_col_name}' to string for BQ type {fhrsid_bq_type}.")
+                df_subset[fhrsid_col_name] = df_subset[fhrsid_col_name].astype(str)
             else:
                 print(f"FHRSID_DEBUG: Column '{fhrsid_col_name}' is type {fhrsid_bq_type} in BQ schema. No explicit fhrsid-specific conversion applied here.")
         else:

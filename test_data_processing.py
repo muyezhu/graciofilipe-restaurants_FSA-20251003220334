@@ -96,8 +96,8 @@ class TestLoadMasterData(unittest.TestCase):
 class TestProcessAndUpdateMasterData(unittest.TestCase):
     @patch('data_processing.st') # Mock streamlit
     def test_no_new_restaurants(self, mock_st):
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
-        api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'FHRSID': "1", 'name': 'A'}]}}} # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
+        api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [{'FHRSID': "1", 'BusinessName': 'A'}]}}} # FHRSID is string
         new_restaurants = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 0)
         mock_st.info.assert_called_once_with("Processed API response. No new restaurant records identified.")
@@ -108,11 +108,11 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         # Setup mock for datetime.now().strftime()
         mock_datetime.now.return_value.strftime.return_value = "2023-10-26"
 
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
         # Define API data with one existing and two new restaurants
-        api_restaurant_1_existing = {'FHRSID': "1", 'name': 'A_updated'} # FHRSID is string
-        api_restaurant_2_new = {'FHRSID': "2", 'name': 'B', 'RatingValue': '5'} # FHRSID is string
-        api_restaurant_3_new = {'FHRSID': "3", 'name': 'C'} # FHRSID is string
+        api_restaurant_1_existing = {'FHRSID': "1", 'BusinessName': 'A_updated'} # FHRSID is string
+        api_restaurant_2_new = {'FHRSID': "2", 'BusinessName': 'B', 'RatingValue': '5'} # FHRSID is string
+        api_restaurant_3_new = {'FHRSID': "3", 'BusinessName': 'C'} # FHRSID is string
 
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [
             api_restaurant_1_existing,
@@ -134,17 +134,17 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
             self.assertEqual(r_new['first_seen'], "2023-10-26")
             self.assertEqual(r_new['manual_review'], "not reviewed")
             if r_new['FHRSID'] == "2": # api_restaurant_2_new, compare with string
-                self.assertEqual(r_new['name'], 'B')
+                self.assertEqual(r_new['BusinessName'], 'B')
                 self.assertEqual(r_new['RatingValue'], '5') # Ensure other fields preserved
             elif r_new['FHRSID'] == "3": # api_restaurant_3_new, compare with string
-                 self.assertEqual(r_new['name'], 'C')
+                 self.assertEqual(r_new['BusinessName'], 'C')
 
         mock_st.success.assert_called_once_with("Processed API response. Identified 2 new restaurant records to be added.")
 
     @patch('data_processing.st')
     def test_empty_master_data_all_api_items_are_new(self, mock_st):
         master_data = []
-        api_restaurant = {'FHRSID': "1", 'name': 'A'} # FHRSID is string
+        api_restaurant = {'FHRSID': "1", 'BusinessName': 'A'} # FHRSID is string
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_restaurant]}}}
 
         with patch('data_processing.datetime') as mock_dt: # Mock datetime for first_seen
@@ -158,7 +158,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 
     @patch('data_processing.st')
     def test_empty_api_data_detail(self, mock_st):
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': []}}}
         new_restaurants = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 0)
@@ -167,7 +167,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 
     @patch('data_processing.st')
     def test_api_data_establishment_detail_is_none(self, mock_st):
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
         api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': None}}}
         new_restaurants = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 0)
@@ -175,7 +175,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 
     @patch('data_processing.st')
     def test_api_data_missing_establishment_collection(self, mock_st):
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
         api_data = {'FHRSEstablishment': {}} # EstablishmentCollection is missing
         new_restaurants = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 0)
@@ -196,7 +196,7 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
 
     @patch('data_processing.st')
     def test_api_data_missing_fhrestablishment_key(self, mock_st):
-        master_data = [{'FHRSID': "1", 'name': 'A'}] # FHRSID is string
+        master_data = [{'FHRSID': "1", 'BusinessName': 'A'}] # FHRSID is string
         api_data = {} # FHRSEstablishment key is missing
         new_restaurants = process_and_update_master_data(master_data, api_data)
         self.assertEqual(len(new_restaurants), 0)
@@ -215,8 +215,8 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         master_data = [] # No existing master data
 
         # API data with FHRSID as integer and string
-        api_establishment_int_fhrsid = {'FHRSID': 123, 'name': 'Testaurant'}
-        api_establishment_str_fhrsid = {'FHRSID': "456", 'name': 'Another Testaurant'}
+        api_establishment_int_fhrsid = {'FHRSID': 123, 'BusinessName': 'Testaurant'}
+        api_establishment_str_fhrsid = {'FHRSID': "456", 'BusinessName': 'Another Testaurant'}
 
         api_data = {
             'FHRSEstablishment': {
@@ -233,20 +233,73 @@ class TestProcessAndUpdateMasterData(unittest.TestCase):
         mock_st.success.assert_called_once_with("Processed API response. Identified 2 new restaurant records to be added.")
 
         # Check first restaurant (originally int FHRSID from API)
-        added_restaurant_1 = next(r for r in new_restaurants if r['name'] == 'Testaurant')
+        added_restaurant_1 = next(r for r in new_restaurants if r['BusinessName'] == 'Testaurant')
         self.assertIsInstance(added_restaurant_1['FHRSID'], str, "FHRSID should be a string")
         self.assertEqual(added_restaurant_1['FHRSID'], "123", "FHRSID should be the string '123'")
-        self.assertEqual(added_restaurant_1['name'], 'Testaurant')
+        self.assertEqual(added_restaurant_1['BusinessName'], 'Testaurant')
         self.assertEqual(added_restaurant_1['first_seen'], "2023-10-27")
         self.assertEqual(added_restaurant_1['manual_review'], "not reviewed")
 
         # Check second restaurant (originally string FHRSID from API)
-        added_restaurant_2 = next(r for r in new_restaurants if r['name'] == 'Another Testaurant')
+        added_restaurant_2 = next(r for r in new_restaurants if r['BusinessName'] == 'Another Testaurant')
         self.assertIsInstance(added_restaurant_2['FHRSID'], str, "FHRSID should be a string")
         self.assertEqual(added_restaurant_2['FHRSID'], "456", "FHRSID should be the string '456'")
-        self.assertEqual(added_restaurant_2['name'], 'Another Testaurant')
+        self.assertEqual(added_restaurant_2['BusinessName'], 'Another Testaurant')
         self.assertEqual(added_restaurant_2['first_seen'], "2023-10-27")
         self.assertEqual(added_restaurant_2['manual_review'], "not reviewed")
+
+    @patch('data_processing.datetime')
+    @patch('data_processing.st')
+    def test_new_restaurant_has_only_specified_fields(self, mock_st, mock_datetime):
+        """
+        Test that a newly processed restaurant contains only the fields specified in the logic.
+        """
+        # Setup mock for datetime
+        mock_datetime.now.return_value.strftime.return_value = "2023-10-27"
+        
+        master_data = [{'FHRSID': "1"}] # Only one existing restaurant
+        
+        # A more realistic API response for a new establishment
+        api_restaurant_new = {
+            'FHRSID': "2", 
+            'BusinessName': 'Pizza Place', 
+            'AddressLine1': '123 Main St',
+            'AddressLine2': 'Suite 100',
+            'AddressLine3': 'Food Court',
+            'PostCode': '90210',
+            'LocalAuthorityName': 'Beverly Hills',
+            'RatingValue': '5',
+            'NewRatingPending': 'false',
+            # Extra fields that should be ignored
+            'BusinessType': 'Restaurant/Cafe/Canteen',
+            'RatingKey': 'fhrs_5_en-gb',
+            'Scores': {'Hygiene': 0}
+        }
+        
+        api_data = {'FHRSEstablishment': {'EstablishmentCollection': {'EstablishmentDetail': [api_restaurant_new]}}}
+
+        new_restaurants = process_and_update_master_data(master_data, api_data)
+
+        self.assertEqual(len(new_restaurants), 1)
+        new_entry = new_restaurants[0]
+
+        expected_keys = [
+            'FHRSID', 'BusinessName', 'AddressLine1', 'AddressLine2', 'AddressLine3', 
+            'PostCode', 'LocalAuthorityName', 'RatingValue', 'NewRatingPending',
+            'first_seen', 'manual_review', 'gemini_insights'
+        ]
+        
+        # Check that only the expected keys are present
+        self.assertCountEqual(new_entry.keys(), expected_keys)
+        
+        # Check values
+        self.assertEqual(new_entry['FHRSID'], '2')
+        self.assertEqual(new_entry['BusinessName'], 'Pizza Place')
+        self.assertEqual(new_entry['RatingValue'], '5')
+        self.assertEqual(new_entry['NewRatingPending'], 'false')
+        self.assertEqual(new_entry['first_seen'], '2023-10-27')
+        self.assertEqual(new_entry['manual_review'], 'not reviewed')
+        self.assertIsNone(new_entry['gemini_insights'])
 
 
 if __name__ == '__main__':

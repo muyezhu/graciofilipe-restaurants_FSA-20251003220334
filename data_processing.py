@@ -70,14 +70,14 @@ def load_master_data(project_id: str, dataset_id: str, table_id: str, load_bq_fu
 
 def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
-    Processes API data and identifies new establishments not present in the master data.
+    Processes API data, filters for selected fields, and identifies new establishments.
 
     Args:
         master_data: The current list of master restaurant data (used to check for existing FHRSIDs).
         api_data: The raw JSON data (as a dict) from the API.
 
     Returns:
-        A list of newly added restaurant dictionaries.
+        A list of newly added restaurant dictionaries with only the specified fields.
     """
     api_establishments = api_data.get('FHRSEstablishment', {}).get('EstablishmentCollection', {}).get('EstablishmentDetail', [])
     
@@ -87,29 +87,33 @@ def process_and_update_master_data(master_data: List[Dict[str, Any]], api_data: 
     elif not api_establishments: 
          st.info("API response contained no establishments in 'EstablishmentDetail'.")
 
-    # Ensure FHRSIDs in existing_fhrsid_set are strings
     existing_fhrsid_set = {str(est['FHRSID']) for est in master_data if isinstance(est, dict) and 'FHRSID' in est}
     today_date = datetime.now().strftime("%Y-%m-%d")
     newly_added_restaurants: List[Dict[str, Any]] = []
 
+    # Define the fields to keep from the API response, using original casing
+    fields_to_keep = [
+        'FHRSID', 'BusinessName', 'AddressLine1', 'AddressLine2', 'AddressLine3', 
+        'PostCode', 'LocalAuthorityName', 'RatingValue', 'NewRatingPending'
+    ]
+
     for api_establishment in api_establishments:
         if isinstance(api_establishment, dict) and 'FHRSID' in api_establishment:
-            # Note: FHRSID is converted to string here for consistency within the list of dictionaries.
-            # The definitive data typing for BigQuery (e.g., to INT64 or STRING) is handled
-            # by the BigQuery utility functions (e.g., append_to_bigquery in bq_utils.py)
-            # when the DataFrame is prepared for loading, based on the target table's schema.
-            # Ensure FHRSID is treated as a string
             fhrsid_str = str(api_establishment['FHRSID'])
 
-            # FHRSID is now a string, ensure it's stored as such
-            api_establishment['FHRSID'] = fhrsid_str
-
             if fhrsid_str not in existing_fhrsid_set:
-                api_establishment['first_seen'] = today_date
-                api_establishment['manual_review'] = "not reviewed"
-                newly_added_restaurants.append(api_establishment)
-                # Note: We do not add to existing_fhrsid_set here as master_data is not modified by this function.
-                # If multiple identical new FHRSIDs are in api_data, they will all be added. This is consistent with previous behavior of adding all to master.
+                # Create a new dictionary with only the desired fields
+                new_establishment = {key: api_establishment.get(key) for key in fields_to_keep}
+                
+                # Overwrite FHRSID to ensure it's a string, consistent with previous logic
+                new_establishment['FHRSID'] = fhrsid_str
+                
+                # Add the additional fields required by the system
+                new_establishment['first_seen'] = today_date
+                new_establishment['manual_review'] = "not reviewed"
+                new_establishment['gemini_insights'] = None # Initialize as null
+
+                newly_added_restaurants.append(new_establishment)
     
     count_new_restaurants = len(newly_added_restaurants)
     if count_new_restaurants > 0:
