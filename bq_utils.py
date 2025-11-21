@@ -237,3 +237,30 @@ def update_manual_review(fhrsid_list: List[str], manual_review_value: str, proje
         # Also print to console for backend logging
         print(f"Error updating manual_review for FHRSIDs: {', '.join(fhrsid_list)}: {e}")
         return False
+
+def load_table_from_bigquery(project_id: str, dataset_id: str, table_id: str) -> pd.DataFrame:
+    """
+    Loads an entire table from BigQuery into a Pandas DataFrame.
+
+    Args:
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+
+    Returns:
+        A Pandas DataFrame containing the entire table.
+        Returns an empty DataFrame if the table is not found or an error occurs.
+    """
+    table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
+    query = f"SELECT * FROM `{table_ref_str}`"
+    
+    st.info(f"Loading entire table from BigQuery: {table_ref_str}")
+
+    try:
+        df = pandas_gbq.read_gbq(query, project_id=project_id)
+        st.success(f"Successfully loaded {len(df)} rows from {table_ref_str}")
+        return df
+    except Exception as e:
+        st.error(f"Failed to load data from BigQuery table {table_ref_str}: {e}")
+        # Return an empty DataFrame on error to prevent downstream failures
+        return pd.DataFrame()
