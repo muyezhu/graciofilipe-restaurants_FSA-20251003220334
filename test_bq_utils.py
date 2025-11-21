@@ -483,7 +483,7 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         mock_job.result.return_value = None
 
         data = {
-            'fhrsid': [1, 2],
+            'fhrsid': [1, '2'],  # Mixed types: integer and string to test conversion
             'businessname': ['Restaurant A', 'Restaurant B'],
             'newratingpending': ['false', 'true'],
             'geocode_latitude': ['51.0', '52.0'],
@@ -497,7 +497,7 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
 
 
         schema = [
-            bigquery.SchemaField(sanitize_column_name('fhrsid'), 'INTEGER'),
+            bigquery.SchemaField(sanitize_column_name('fhrsid'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('businessname'), 'STRING'),
             bigquery.SchemaField(sanitize_column_name('newratingpending'), 'BOOLEAN'),
             bigquery.SchemaField(sanitize_column_name('geocode_latitude'), 'FLOAT'),
@@ -525,6 +525,7 @@ class TestAppendToBigQuery(unittest.TestCase): # Changed to use unittest.TestCas
         self.assertEqual(job_config.write_disposition, bigquery.WriteDisposition.WRITE_APPEND)
         self.assertEqual(job_config.schema, schema)
 
+        self.assertTrue(pd.api.types.is_string_dtype(called_df[sanitize_column_name('fhrsid')]))
         self.assertTrue(pd.api.types.is_bool_dtype(called_df[sanitize_column_name('newratingpending')]))
         self.assertTrue(pd.api.types.is_numeric_dtype(called_df[sanitize_column_name('geocode_latitude')]))
         self.assertTrue(pd.api.types.is_numeric_dtype(called_df[sanitize_column_name('geocode_longitude')]))
