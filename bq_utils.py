@@ -95,6 +95,59 @@ def sanitize_column_name(column_name: str) -> str:
         
     return name
 
+def get_existing_fhrsids(fhrsid_list: List[str], project_id: str, dataset_id: str, table_id: str) -> set:
+    """
+    Checks a list of FHRSIDs against a BigQuery table and returns the set of those that already exist.
+
+    Args:
+        fhrsid_list: A list of FHRSID strings to check.
+        project_id: The Google Cloud project ID.
+        dataset_id: The BigQuery dataset ID.
+        table_id: The BigQuery table ID.
+
+    Returns:
+        A set of FHRSID strings that already exist in the table. Returns an empty set if none exist or in case of an error.
+    """
+    if not fhrsid_list:
+        return set()
+
+    table_ref_str = f"{project_id}.{dataset_id}.{table_id}"
+    # Convert all fhrsids to string for the query, as they are strings in the application logic.
+    # The query parameterization will handle the types correctly for BigQuery.
+    fhrsid_list_str = [str(f_id) for f_id in fhrsid_list]
+    
+    query = f"SELECT DISTINCT fhrsid FROM `{table_ref_str}` WHERE fhrsid IN UNNEST(@fhrsid_list)"
+    
+    configuration = {
+        'query': {
+            'queryParameters': [
+                {
+                    'name': 'fhrsid_list',
+                    'parameterType': {'type': 'ARRAY', 'arrayType': {'type': 'STRING'}},
+                    'parameterValue': {'arrayValues': [{'value': f_id} for f_id in fhrsid_list_str]}
+                }
+            ]
+        }
+    }
+    
+    try:
+        df_existing = pandas_gbq.read_gbq(
+            query,
+            project_id=project_id,
+            configuration=configuration
+        )
+        if df_existing.empty:
+            return set()
+        
+        # Ensure the 'fhrsid' column is treated as string before creating the set
+        return set(df_existing['fhrsid'].astype(str))
+        
+    except Exception as e:
+        st.error(f"Could not query BigQuery to check for existing FHRSIDs: {e}")
+        # In case of an error, returning an empty set is a safe default.
+        # This means we might re-process some establishments, but we won't lose data.
+        return set()
+
 def write_to_bigquery(df: pd.DataFrame, project_id: str, dataset_id: str, table_id: str, columns_to_select: List[str], bq_schema: List[bigquery.SchemaField]) -> bool:
     """
     Writes a Pandas DataFrame to a BigQuery table, with column selection and schema definition.
